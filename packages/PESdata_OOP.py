@@ -16,6 +16,7 @@ import math
 import h5py
 import json
 import calendar
+import re
 from types import SimpleNamespace
 from time import gmtime
 from datetime import datetime, timedelta
@@ -1982,7 +1983,7 @@ class create_batch_MM(create_batch_WESPE):
         try:
             run_num = [int(i) for i in run_num]
         except:
-            run_num = [int(i.split('_')[-1]) for i in run_num]
+            run_num = [int(re.findall(r'\d+', i)[-1]) for i in run_num]
         run_num.sort()
         if len(run_num) == 1:
             run_num = f'Uploaded run: {run_num[0]}'
@@ -2261,7 +2262,7 @@ class read_file_MM(create_batch_WESPE):
                           'mono': ['Mono', 'Alt Mono',
                                    'eV', 'mono']
                           }
-        
+
         try:
             with open('config.json', 'r') as json_file:
                 config = json.load(json_file)
@@ -2287,18 +2288,49 @@ class read_file_MM(create_batch_WESPE):
 
         f = read_parquet(self.file_full, engine='fastparquet')
 
-        try:
-            f = f.rename(columns={"dldTime": "dldTimeSteps"})
-        except:
-            pass
-        
         # print(f.keys())
 
+        MM_TO_PS = 6.670816587202864
+        column_rules = {'train': (['trainId', 'train_id'], [{'train'}], set()),
+                        'pulse': (['pulseId', 'pulse_id'], [{'pulse'}], {'energy', 'diode'}),
+                        'x': (['x', 'dldPosX'], [{'x'}], set()),
+                        'y': (['y', 'dldPosY'], [{'y'}], set()),
+                        't': (['dldTime', 'dldTimeSteps', 't'], [{'t'}, {'time'}], {'delay', 'train', 'pulse'}),
+                        'delay': ([], [{'delay'}], {'bam', 'lam'}),
+                        'bam': (['bam', 'bam_correction[fs]'], [{'bam'}], set())
+                        }
+
+        keys = list(f.keys())
+        key_tokens = {}
+        for i in keys:
+            name = re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '_', str(i)).lower()
+            key_tokens[i] = set(j for j in re.split(r'[^a-z0-9]+', name) if j)
+        cols = {}
+        for role, (exact, needs, banned) in column_rules.items():
+            hit = None
+            if role != 'delay':
+                for i in exact:
+                    if i in keys:
+                        hit = i
+                        break
+            if hit is None:
+                matches = []
+                for counter, i in enumerate(keys):
+                    if any(n <= key_tokens[i] for n in needs) and not (banned & key_tokens[i]):
+                        prefer_mm = role == 'delay' and 'mm' in key_tokens[i]
+                        matches.append((not prefer_mm, len(key_tokens[i]), counter, i))
+                if matches:
+                    hit = sorted(matches)[0][-1]
+            cols[role] = hit
+        missing = [i for i in ['train', 'pulse', 'x', 'y', 't'] if cols[i] is None]
+        if missing:
+            raise KeyError(f'Required column(s) not found: {missing}. Available: {keys}')
+        self.columns_used = cols
         try:
             subset = []
             for i in ['trainId', 'pulseId', 'dldPosX', 'dldPosY', 'x', 'y',
-                      'dldTimeSteps', 'delayStage', 'bam', 'lam']:
-                if i in f.keys():
+                      'dldTime', 'dldTimeSteps', 'delayStage', 'bam', 'lam'] + list(cols.values()):
+                if i in f.keys() and i not in subset:
                     subset.append(i)
             f = f.dropna(subset=subset, how='any')
         except:
@@ -2310,9 +2342,9 @@ class read_file_MM(create_batch_WESPE):
         try:
             self.static = int(self.run_num)
         except:
-            self.static = int(self.run_num.split('_')[-1])
+            self.static = int(re.findall(r'\d+', self.run_num)[-1])
         self.DLD = DLD
-        
+
         # try:
         #     self.DLD_energy = -f['energy'].values
         # except:
@@ -2320,21 +2352,14 @@ class read_file_MM(create_batch_WESPE):
         #         self.DLD_energy = f['dldTime'].values/1000
         #     except:
         #         self.DLD_energy = f['dldTimeSteps'].values/1000
-                
-        try:
-            self.DLD_energy = f['dldTime'].values/1000
-        except:
-            self.DLD_energy = f['dldTimeSteps'].values/1000
 
-        try:
-            self.x = f['x']/1000
-            self.y = f['y']/1000
-        except:
-            self.x = f['dldPosX']/1000
-            self.y = f['dldPosY']/1000
+        self.DLD_energy = f[cols['t']].values/1000
+
+        self.x = f[cols['x']]/1000
+        self.y = f[cols['y']]/1000
         self.e_num = self.DLD_energy.shape[0]
         try:
-            self.BAM = f['bam'].values
+            self.BAM = f[cols['bam']].values
         except:
             self.BAM = 0
         try:
@@ -2349,8 +2374,8 @@ class read_file_MM(create_batch_WESPE):
             self.mono = f['monochromatorPhotonEnergy'].values
         except:
             self.mono = 0
-        self.B_ID = f['trainId'].values
-        self.MB_ID = f['pulseId'].values
+        self.B_ID = f[cols['train']].values
+        self.MB_ID = f[cols['pulse']].values
         try:
             self.diode = f['Pulse_Energy_DiodeBB'].values
         except:
@@ -2374,18 +2399,28 @@ class read_file_MM(create_batch_WESPE):
             except:
                 self.PE = 0
         if self.is_static is False:
-            try:
-                if config.BAM_cor.lower() == 'bam':
-                    self.DLD_delay = f['delayStage'].values - f['bam'].values/1000
-                    print(f'***BAM correction for the delay stage values was applied ({-np.mean(f["bam"])/1000:.3f} ps average)***')
-                elif config.BAM_cor.lower() == 'lam':
-                    self.DLD_delay = f['delayStage'].values - f['lam'].values/1000
-                    print(f'***LAM correction for the delay stage values was applied ({-np.mean(f["lam"])/1000:.3f} ps average)***')
-                else:
-                    self.DLD_delay = f['delayStage'].values
-            except:
+            if cols['delay'] is None:
+                print(f'!!! No delay column found in {self.file_full} - run is treated as static !!!')
                 self.DLD_delay = np.full(self.DLD_energy.shape, self.static)
                 self.is_static = True
+            else:
+                delay = f[cols['delay']].values
+                if 'mm' in key_tokens[cols['delay']]:
+                    delay = delay*MM_TO_PS
+                try:
+                    BAM_cor = config.BAM_cor.lower()
+                except:
+                    BAM_cor = ''
+                if BAM_cor == 'bam' and cols['bam'] is not None:
+                    self.DLD_delay = delay - f[cols['bam']].values/1000
+                    print(f'***BAM correction for the delay stage values was applied ({-np.mean(f[cols["bam"]])/1000:.3f} ps average)***')
+                elif BAM_cor == 'lam' and 'lam' in keys:
+                    self.DLD_delay = delay - f['lam'].values/1000
+                    print(f'***LAM correction for the delay stage values was applied ({-np.mean(f["lam"])/1000:.3f} ps average)***')
+                else:
+                    if BAM_cor in ['bam', 'lam']:
+                        print(f'!!! No {BAM_cor.upper()} column found - delay values are used without correction !!!')
+                    self.DLD_delay = delay
         else:
             self.DLD_delay = np.full(self.DLD_energy.shape, self.static)
         del f
@@ -2393,6 +2428,7 @@ class read_file_MM(create_batch_WESPE):
         self.info = []
         self.info.append(f'File name: {self.file_full.split(os.sep)[-1]} / Electrons detected: {self.e_num}')
         self.info.append(f'Detector: {self.detector} / KE: {self.KE} eV / PE: {self.PE} eV / Static: {str(self.is_static)}')
+        self.info.append(f'Columns: {self.columns_used}')
 
         self.B_num = int(np.max(self.B_ID) - np.min(self.B_ID))
         try:
