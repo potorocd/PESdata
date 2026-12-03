@@ -1,0 +1,24 @@
+name: pesdata
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - ipython
+  - kivy
+  - numpy
+  - scipy
+  - pandas
+  - xarray
+  - netcdf4
+  - h5py
+  - matplotlib        # includes Qt 6 (PySide6) for plot windows
+  - pillow
+  - pyyaml
+  - lmfit
+  - fastparquet
+  - igor2
+  # Optional Julia-enabled mode: Julia itself must be installed separately
+  # (see README). Without it, PESdata falls back to All-Python mode.
+  - pip
+  - pip:
+      - julia   # PyJulia (pip package; conda's pyjulia needs a conda Julia not available on Windows)

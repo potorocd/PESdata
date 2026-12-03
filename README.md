@@ -22,6 +22,25 @@ This program is developed, first of all, for convenient manipulation of data mea
 - **[Casa XPS module]** Static 2D XPS data (xy curves) stacked to 3D data with labels specified by a user (e.g., plotting energy dispersive curve as a function of deposition/etching time, the temperature of annealing) **[early access]**
 
 ## Installation
+### Quick installation (no programming needed)
+One-click installers for Windows, macOS and Linux are in **packages/quick_install**. They set up a private Python used only by PESdata, so they don't affect any other Python on your computer. You need an internet connection and about 3 GB of free disk space, but no administrator rights.
+
+1) On this page, click **Code** → **Download ZIP**, and unzip it.
+
+> [!IMPORTANT]
+> Move the PESdata folder to its permanent location before installing. The launcher points to this folder; if you move or rename it later, run the installer again.
+
+2) Run the installer for your system and keep its window open until it says **Done!** This takes from a few minutes to about half an hour.
+   - **Windows:** double-click `packages\quick_install\Windows\install.bat`. If Windows warns you, click **More info** → **Run anyway**.
+   - **macOS:** double-click `packages/quick_install/Mac/install.command`. If macOS says it cannot verify the file, open **System Settings** → **Privacy & Security** and click **Open Anyway**. Alternatively, open Terminal, type `bash ` (with a space), drag the file into the window, and press Enter.
+   - **Linux:** double-click `packages/quick_install/Linux/install.sh` (if asked, choose **Run**; in GNOME Files, right-click → **Run as a Program**). If it opens in a text editor instead, run `bash install.sh` in a terminal in that folder.
+3) Start PESdata from the desktop icon or **PESdata.exe** (Windows), Applications or Spotlight (macOS), or the application menu (Linux). Keep the console window that opens with it: it shows progress and errors.
+
+**Updating:** replace the files in your PESdata folder with the new version (keep a copy of `packages/config.json` to preserve your settings) and run the installer again. **Removing:** run the uninstaller from the same folder; your data and the PESdata folder are kept.
+
+**Julia mode (optional):** PESdata works fully without Julia. For faster processing of large datasets, install Julia and follow steps 1, 2 and 5 of [Setting up Julia-enabled mode](#setting-up-julia-enabled-mode).
+
+### Manual installation (Anaconda / Spyder)
 To run the application, you need to execute 'PESdata_GUI.py' in an IPython console having the necessary Python packages installed. The recommended way is to install [Anaconda]( https://www.anaconda.com/) Python distribution because it includes Spyder (which has an IPython console) and most of the necessary packages. Then, after this, you need to install in Spyder IPython console several extra packages:
 1) [Kivy](https://kivy.org/) (mandatory, needed for GUI).
 ```python
@@ -35,7 +54,7 @@ pip install lmfit
 ```python
 pip install fastparquet
 ```
-4) [PyJulia](https://pypi.org/project/julia/) (optional for the ALS module and 2D view of the Momentum Microscope module to speed up large dataset processing, obligatory for more computationally demanding 3D view of the Momentum Microscope module).
+4) [PyJulia](https://pypi.org/project/julia/) (optional: speeds up processing of large datasets in the ALS and Momentum Microscope modules).
 ```python
 pip install julia
 ```
