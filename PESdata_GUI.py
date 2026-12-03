@@ -25,6 +25,9 @@ from kivy.uix.togglebutton import ToggleButton
 from kivy.uix.textinput import TextInput
 from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
+from kivy.core.window import Window
+from kivy.clock import Clock
+from weakref import WeakKeyDictionary
 import json
 import numpy as np
 from IPython import get_ipython
@@ -122,6 +125,42 @@ def scan_dir(file_dir):
                 else:
                     file_type = 'UNKNOWN'
     return file_type
+
+
+FONT_REF_SIZE = (1920, 1080)
+FONT_SCALE_LIMITS = (0.5, 2.0)
+_font_sizes = WeakKeyDictionary()
+
+
+def font_scale():
+    scale = min(Window.width / FONT_REF_SIZE[0],
+                Window.height / FONT_REF_SIZE[1])
+    return max(FONT_SCALE_LIMITS[0], min(FONT_SCALE_LIMITS[1], scale))
+
+
+def center_text_input(widget, *args):
+    pad_y = max(0, (widget.height - widget.line_height) / 2)
+    widget.padding = [6, pad_y, 6, pad_y]
+
+
+def update_font_sizes(*args):
+    scale = font_scale()
+    for top in Window.children:
+        for widget in top.walk(restrict=True):
+            if not hasattr(widget, 'font_size'):
+                continue
+            current = widget.font_size
+            base, applied = _font_sizes.get(widget, (None, None))
+            if base is None and isinstance(widget, TextInput):
+                widget.bind(height=center_text_input,
+                            line_height=center_text_input)
+                center_text_input(widget)
+            if base is None or current != applied:
+                base = current
+            new = base * scale
+            if new != current:
+                widget.font_size = new
+            _font_sizes[widget] = (base, new)
 
 
 class MainApp(App):
@@ -1192,9 +1231,16 @@ class MainApp(App):
         self.window.add_widget(self.box14)
         self.window.add_widget(self.box15)
         self.window.add_widget(self.box16)
+
+        Window.bind(size=update_font_sizes, children=update_font_sizes)
+        Clock.schedule_interval(update_font_sizes, 0.25)
         print('***PESdata is running***')
 
         return self.window
+
+    def on_stop(self):
+        Window.unbind(size=update_font_sizes, children=update_font_sizes)
+        Clock.unschedule(update_font_sizes)
 
     def suggestion(self, instance):
         try:
