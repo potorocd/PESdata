@@ -31,6 +31,9 @@ from kivy.core.image import Image as CoreImage
 from kivy.graphics import Color, Rectangle
 from kivy.clock import Clock
 from weakref import WeakKeyDictionary
+import threading
+from importlib.util import find_spec
+from time import monotonic
 import json
 import numpy as np
 from IPython import get_ipython
@@ -160,31 +163,81 @@ def add_field_icon(field, icon, callback):
         rect.pos = (field.right - size - (field.height - size) / 2,
                     field.y + (field.height - size) / 2)
 
+    pending = []
+
     def release(dt):
         color.rgba = (1, 1, 1, 1)
+        pending.clear()
         callback()
 
     def touch_down(widget, touch):
         x, y = rect.pos
         w, h = rect.size
-        if x - 4 <= touch.x <= x + w + 4 and y - 4 <= touch.y <= y + h + 4:
+        if not (x - 4 <= touch.x <= x + w + 4 and
+                y - 4 <= touch.y <= y + h + 4):
+            return
+        if getattr(touch, 'button', 'left') != 'left':
+            return
+        if not pending and not touch.is_double_tap:
+            pending.append(True)
             color.rgba = (0.5, 0.5, 0.5, 1)
             Clock.schedule_once(release, 0.1)
-            return True
+        return True
 
     field.bind(pos=place, size=place, on_touch_down=touch_down)
     place()
     center_text_input(field)
 
 
+class JobCancelled(Exception):
+    pass
+
+
+def report_error(text, err):
+    print(text)
+    print('Error message:')
+    print(err)
+    print('Traceback:')
+    print(extract_tb(err.__traceback__))
+
+
 def run_sort_key(name):
     return (0, int(name), name) if name.isdigit() else (1, 0, name.lower())
 
 
+def path_size(entry):
+    try:
+        if not entry.is_dir(follow_symlinks=False):
+            return entry.stat().st_size
+        total = 0
+        for root, dirs, files in os.walk(entry.path):
+            for f in files:
+                try:
+                    total += os.path.getsize(os.path.join(root, f))
+                except OSError:
+                    pass
+        return total
+    except OSError:
+        return 0
+
+
+def format_size(size):
+    for unit in ('B', 'KB', 'MB', 'GB', 'TB'):
+        if size < 1000 or unit == 'TB':
+            break
+        size /= 1024
+    return f'{size:.1f} {unit}' if size < 10 and unit != 'B' else f'{size:.0f} {unit}'
+
+
 def list_runs(folder):
     skip = {'', 'fig_output', 'netCDF_maps', 'ASCII_output'}
-    names = {n.split('.')[0] for n in os.listdir(folder) if not n.startswith('.')}
-    return sorted(names - skip, key=run_sort_key)
+    sizes = {}
+    for entry in os.scandir(folder):
+        name = entry.name.split('.')[0]
+        if entry.name.startswith('.') or name in skip:
+            continue
+        sizes[name] = sizes.get(name, 0) + path_size(entry)
+    return sorted(sizes, key=run_sort_key), sizes
 
 
 def update_font_sizes(*args):
@@ -1280,6 +1333,14 @@ class MainApp(App):
         self.window.add_widget(self.box15)
         self.window.add_widget(self.box16)
 
+        self.busy = False
+        self.job = None
+        self.needs_compute = False
+        self.action_buttons = [self.upload_runs, settings_popup,
+                               self.create_map, self.create_plot,
+                               save_map_dat, self.create_cut_plot,
+                               self.create_cut_fit_plot, save_cut_dat]
+
         Window.bind(size=update_font_sizes, children=update_font_sizes)
         Clock.schedule_interval(update_font_sizes, 0.25)
         print('***PESdata is running***')
@@ -1289,6 +1350,87 @@ class MainApp(App):
     def on_stop(self):
         Window.unbind(size=update_font_sizes, children=update_font_sizes)
         Clock.unschedule(update_font_sizes)
+
+    def run_in_background(self, button, busy_text, idle_text, work, done,
+                          error_text, cancel='abandon', background=True):
+        self.busy = True
+        self.busy_button = button
+        self.cancel_mode = cancel
+        self.cancel_event = threading.Event()
+        job = object()
+        self.job = job
+        for b in self.action_buttons:
+            if b is not button:
+                b.disabled = True
+        color = button.background_color
+        button.background_color = (0.75, 0.3, 0.3, 1)
+        start = monotonic()
+
+        def tick(dt):
+            seconds = round(monotonic() - start)
+            if self.cancel_event.is_set():
+                button.text = f'Cancelling after the current run... {seconds} s'
+            else:
+                button.text = f'{busy_text} {seconds} s - click to cancel'
+
+        def finish(result, failed):
+            if self.job is not job:
+                return
+            self.job = None
+            ticker.cancel()
+            for b in self.action_buttons:
+                b.disabled = False
+            button.background_color = color
+            button.text = idle_text
+            self.busy = False
+            if isinstance(failed, JobCancelled):
+                print(f'{idle_text}: cancelled.')
+            elif not failed:
+                try:
+                    done(result)
+                except Exception as err:
+                    report_error(error_text, err)
+
+        def worker():
+            try:
+                result = work()
+            except JobCancelled as err:
+                Clock.schedule_once(lambda dt, e=err: finish(None, e))
+                return
+            except Exception as err:
+                if self.job is job:
+                    report_error(error_text, err)
+                Clock.schedule_once(lambda dt: finish(None, True))
+                return
+            Clock.schedule_once(lambda dt: finish(result, False))
+
+        self.finish_job = finish
+        tick(0)
+        ticker = Clock.schedule_interval(tick, 1)
+        if background:
+            threading.Thread(target=worker, daemon=True).start()
+        else:
+            worker()
+
+    def cancel_job(self):
+        if self.cancel_mode == 'abandon':
+            self.finish_job(None, JobCancelled())
+        else:
+            self.cancel_event.set()
+            self.busy_button.text = 'Cancelling after the current run...'
+
+    def check_cancel(self):
+        if self.cancel_event.is_set():
+            raise JobCancelled()
+
+    def histogram_outdated(self, button=None, text=None):
+        if not self.needs_compute:
+            return False
+        print('The last histogram computation did not finish '
+              '(cancelled or failed). Please run "Compute histogram" first.')
+        if button is not None:
+            button.text = text
+        return True
 
     def choose_folder(self):
         global _qt_app
@@ -1309,9 +1451,9 @@ class MainApp(App):
     def choose_runs(self):
         folder = self.directory_input.text.strip()
         try:
-            runs = list_runs(folder)
+            runs, sizes = list_runs(folder)
         except OSError:
-            runs = []
+            runs, sizes = [], {}
         typed = [r.strip() for r in self.run_numbers_input.text.split(',')
                  if r.strip()]
         content = BoxLayout(orientation='vertical', spacing=8, padding=8)
@@ -1345,12 +1487,14 @@ class MainApp(App):
         toggles = {}
         for run in runs:
             toggles[run] = ToggleButton(
-                text=run,
+                text=f'{run}\n[color=c8c8c8]{format_size(sizes[run])}[/color]',
+                markup=True,
+                halign='center',
                 state='down' if run in typed else 'normal',
                 font_name=config.kivy_font,
                 font_size=config.kivy_font_size,
                 size_hint=(1, None),
-                height=row_height)
+                height=row_height * 1.8)
 
         top = BoxLayout(size_hint=(1, None), height=row_height, spacing=8)
         top.add_widget(Label(text='Filter',
@@ -1382,8 +1526,9 @@ class MainApp(App):
             return [r for r in runs if text in r.lower()]
 
         def update_counter(*args):
-            n = sum(t.state == 'down' for t in toggles.values())
-            counter.text = f'{n} of {len(runs)} runs selected'
+            chosen = [r for r in runs if toggles[r].state == 'down']
+            total = format_size(sum(sizes[r] for r in chosen))
+            counter.text = f'{len(chosen)} of {len(runs)} runs selected ({total})'
 
         def show(*args):
             grid.clear_widgets()
@@ -1471,9 +1616,14 @@ class MainApp(App):
             print('Unable to autocomplete!')
 
     def callback_1_0(self, instance):
-        self.upload_runs.text = 'Loading...'
+        if not self.busy:
+            self.upload_runs.text = 'Loading...'
 
     def callback_1(self, instance):
+        if self.busy:
+            if self.busy_button is self.upload_runs:
+                self.cancel_job()
+            return
         try:
             with open('packages/config.json', 'r') as json_file:
                 self.config = json.load(json_file)
@@ -1797,53 +1947,59 @@ class MainApp(App):
                 self.DLD = 'DLD4Q'
             else:
                 self.DLD = 'DLD1Q'
-            batch = create_batch(file_dir, run_numbers, DLD=self.DLD)
-
-            Popup_run_info = BoxLayout(orientation='vertical', spacing=1)
-            Popup_output = batch.short_info + batch.full_info
-            length = Popup_output.count('\n')/7
-
-            Run_info = Label(text=Popup_output,
-                             font_size=config.kivy_font_size_title,
-                             color=config.kivy_color_white,
-                             font_name=config.kivy_font,
-                             size_hint_y=0.25*length
-                             )
-
-            Run_info_scroll = ScrollView()
-            Run_info_scroll.add_widget(Run_info)
-            Popup_run_info.add_widget(Run_info_scroll)
-
-            close_button = Button(
-                              text="Close",
-                              bold=True,
-                              background_color=config.kivy_color_button,
-                              font_name=config.kivy_font,
-                              font_size=config.kivy_font_size_title,
-                              color=config.kivy_color_white,
-                              size_hint=(1, 0.1),
-                              pos_hint={"center_x": 0.5, "center_y": 0.5}
-                              )
-            Popup_run_info.add_widget(close_button)
-
-            popupWindow = Popup(title="Run info",
-                                content=Popup_run_info)
-            close_button.bind(on_press=lambda x: popupWindow.dismiss())
-            popupWindow.open()
-            self.batch = batch
-            self.upload_runs.text = "Upload runs"
+            DLD = self.DLD
+            self.run_in_background(
+                self.upload_runs, 'Uploading runs...', 'Upload runs',
+                lambda: create_batch(file_dir, run_numbers, DLD=DLD),
+                self.show_run_info, 'Unable to open file(s)!')
         except Exception as err:
-            print('Unable to open file(s)!')
-            print('Error message:')
-            print(err)
-            print('Traceback:')
-            print(extract_tb(exc_info()[-1]))
+            report_error('Unable to open file(s)!', err)
             self.upload_runs.text = "Upload runs"
+
+    def show_run_info(self, batch):
+        Popup_run_info = BoxLayout(orientation='vertical', spacing=1)
+        Popup_output = batch.short_info + batch.full_info
+        length = Popup_output.count('\n')/7
+
+        Run_info = Label(text=Popup_output,
+                         font_size=config.kivy_font_size_title,
+                         color=config.kivy_color_white,
+                         font_name=config.kivy_font,
+                         size_hint_y=0.25*length
+                         )
+
+        Run_info_scroll = ScrollView()
+        Run_info_scroll.add_widget(Run_info)
+        Popup_run_info.add_widget(Run_info_scroll)
+
+        close_button = Button(
+                          text="Close",
+                          bold=True,
+                          background_color=config.kivy_color_button,
+                          font_name=config.kivy_font,
+                          font_size=config.kivy_font_size_title,
+                          color=config.kivy_color_white,
+                          size_hint=(1, 0.1),
+                          pos_hint={"center_x": 0.5, "center_y": 0.5}
+                          )
+        Popup_run_info.add_widget(close_button)
+
+        popupWindow = Popup(title="Run info",
+                            content=Popup_run_info)
+        close_button.bind(on_press=lambda x: popupWindow.dismiss())
+        popupWindow.open()
+        self.batch = batch
+        self.needs_compute = False
 
     def callback_2_0(self, instance):
-        self.create_map.text = 'Loading...'
+        if not self.busy:
+            self.create_map.text = 'Loading...'
 
     def callback_2(self, instance):
+        if self.busy:
+            if self.busy_button is self.create_map:
+                self.cancel_job()
+            return
         try:
             config = json.dumps(self.config)
             config = json.loads(config,
@@ -1851,26 +2007,25 @@ class MainApp(App):
         except:
             pass
         try:
+            filters = []
             if self.f2.state == 'down':
-                for i in self.batch.batch_list:
-                    B_range = self.f3.text.split(',')
-                    B_range = [float(i) for i in B_range]
-                    i.Bunch_filter(B_range, B_type='MacroBunch')
+                B_range = self.f3.text.split(',')
+                B_range = [float(i) for i in B_range]
+                filters.append((B_range, 'MacroBunch'))
 
             if self.f5.state == 'down':
-                for i in self.batch.batch_list:
-                    if config.file_type == 'MM' or config.file_type == 'WESPE':
-                        dims = self.f6.text.split(';')
-                        for j in dims:
-                            i_vals = j.split(',')
-                            B_type = i_vals[0]
-                            B_range = i_vals[1:]
-                            B_range = [float(k) for k in B_range]
-                            i.Bunch_filter(B_range, B_type=B_type)
-                    else:
-                        B_range = self.f6.text.split(',')
-                        B_range = [float(i) for i in B_range]
-                        i.Bunch_filter(B_range, B_type='MicroBunch')
+                if config.file_type == 'MM' or config.file_type == 'WESPE':
+                    dims = self.f6.text.split(';')
+                    for j in dims:
+                        i_vals = j.split(',')
+                        B_type = i_vals[0]
+                        B_range = i_vals[1:]
+                        B_range = [float(k) for k in B_range]
+                        filters.append((B_range, B_type))
+                else:
+                    B_range = self.f6.text.split(',')
+                    B_range = [float(i) for i in B_range]
+                    filters.append((B_range, 'MicroBunch'))
 
             # Input for WESPE
             try:
@@ -1899,85 +2054,106 @@ class MainApp(App):
 
             if config.file_type == 'MM':
                 ordinate = self.hist_mode.text
+                z_step = float(self.e9.text)
+            set_BE = self.d5.state == 'down'
+            use_t0 = self.d2.state == 'down'
+            batch = self.batch
 
-            for i in self.batch.batch_list:
-                if config.file_type == 'MM':
-                    z_step = float(self.e9.text)
-                    i.create_map(energy_step, delay_step, z_step,
-                                 ordinate=ordinate,
-                                 save=config.save_nc)
-                elif config.file_type == 'WESPE':
-                    i.create_map(energy_step, delay_step, ordinate=ordinate,
-                                 save=config.save_nc)
-                elif config.file_type == 'ALS':
-                    i.create_map(ordinate=ordinate, bunch_sel=bunch_sel,
-                                 DLD_t_res=DLD_t_res, save=config.save_nc)
-                else:
-                    i.create_map()
-                if self.d5.state == 'down':
-                    i.set_BE()
+            def compute():
+                self.needs_compute = True
+                for i in batch.batch_list:
+                    for B_range, B_type in filters:
+                        i.Bunch_filter(B_range, B_type=B_type)
+                for i in batch.batch_list:
+                    self.check_cancel()
+                    if config.file_type == 'MM':
+                        i.create_map(energy_step, delay_step, z_step,
+                                     ordinate=ordinate,
+                                     save=config.save_nc)
+                    elif config.file_type == 'WESPE':
+                        i.create_map(energy_step, delay_step,
+                                     ordinate=ordinate,
+                                     save=config.save_nc)
+                    elif config.file_type == 'ALS':
+                        i.create_map(ordinate=ordinate, bunch_sel=bunch_sel,
+                                     DLD_t_res=DLD_t_res,
+                                     save=config.save_nc)
+                    else:
+                        i.create_map()
+                    if set_BE:
+                        i.set_BE()
 
-            self.batch.create_map()
-            if self.d2.state == 'down':
-                self.batch.time_zero(t0)
-            if self.d2.state == 'down':
-                self.batch.create_dif_map()
+                self.check_cancel()
+                batch.create_map()
+                if use_t0:
+                    batch.time_zero(t0)
+                if use_t0:
+                    batch.create_dif_map()
 
-            if config.file_type == 'WESPE':
-                self.batch.ROI([0, self.batch.en_threshold], 'Dim_x')
-            if config.matplotlib == 'qt':
-                get_ipython().run_line_magic('matplotlib', 'qt')
-                self.dpi = config.dpi/config.dpi_scale
-                self.fig_width = config.fig_width*1.5
-                self.fig_height = config.fig_height*1.5
-            else:
-                self.dpi = config.dpi
-                self.fig_width = config.fig_width
-                self.fig_height = config.fig_height
-            if len(self.batch.static_cut_list) > 0:
-                try:
-                    self.cut = map_cut(self.batch, self.batch.static_cut_list,
-                                       [0.5], 'Dim_y')
-                    if np.mean(self.cut.cuts) != 0:
-                        self.cut.norm_01()
-                    plot = plot_files([self.batch, self.cut], dpi=self.dpi,
-                                      fig_width=self.fig_width,
-                                      fig_height=self.fig_height)
-                    plot.span_plot(self.cut)
-                    plot.legend_plot()
-                    self.batch.static_cut_list_s = [str(i) for i in self.batch.static_cut_list]
-                    self.batch.static_cut_list_s = ','.join(self.batch.static_cut_list_s)
-                    self.l3.text = self.batch.static_cut_list_s
-                except KeyError:
-                    plot_files(self.batch, dpi=self.dpi,
-                               fig_width=self.fig_width,
-                               fig_height=self.fig_height)
-            else:
-                self.batch.Map_2D_plot = self.batch.Map_2D
+                if config.file_type == 'WESPE':
+                    batch.ROI([0, batch.en_threshold], 'Dim_x')
+                self.needs_compute = False
+
+            julia_mode = (os.path.isfile(str(getattr(config, 'jpath', '')))
+                          and find_spec('julia') is not None)
+            self.run_in_background(
+                self.create_map, 'Computing histogram...',
+                'Compute histogram', compute,
+                lambda result: self.plot_histogram(config),
+                'Unable to compute the array!', cancel='after_run',
+                background=not julia_mode)
+        except Exception as err:
+            report_error('Unable to compute the array!', err)
+            self.create_map.text = "Compute histogram"
+
+    def plot_histogram(self, config):
+        if config.matplotlib == 'qt':
+            get_ipython().run_line_magic('matplotlib', 'qt')
+            self.dpi = config.dpi/config.dpi_scale
+            self.fig_width = config.fig_width*1.5
+            self.fig_height = config.fig_height*1.5
+        else:
+            self.dpi = config.dpi
+            self.fig_width = config.fig_width
+            self.fig_height = config.fig_height
+        if len(self.batch.static_cut_list) > 0:
+            try:
+                self.cut = map_cut(self.batch, self.batch.static_cut_list,
+                                   [0.5], 'Dim_y')
+                if np.mean(self.cut.cuts) != 0:
+                    self.cut.norm_01()
+                plot = plot_files([self.batch, self.cut], dpi=self.dpi,
+                                  fig_width=self.fig_width,
+                                  fig_height=self.fig_height)
+                plot.span_plot(self.cut)
+                plot.legend_plot()
+                self.batch.static_cut_list_s = [str(i) for i in self.batch.static_cut_list]
+                self.batch.static_cut_list_s = ','.join(self.batch.static_cut_list_s)
+                self.l3.text = self.batch.static_cut_list_s
+            except KeyError:
                 plot_files(self.batch, dpi=self.dpi,
                            fig_width=self.fig_width,
                            fig_height=self.fig_height)
-            if config.matplotlib != 'qt':
-                plt.show()
-            self.create_map.text = "Compute histogram"
+        else:
+            self.batch.Map_2D_plot = self.batch.Map_2D
+            plot_files(self.batch, dpi=self.dpi,
+                       fig_width=self.fig_width,
+                       fig_height=self.fig_height)
+        if config.matplotlib != 'qt':
+            plt.show()
 
-            with open('packages/config.json', 'r') as json_file:
-                self.config = json.load(json_file)
-            self.config['t_zero'] = self.d3.text
-            with open('packages/config.json', 'w') as json_file:
-                json.dump(self.config, json_file)
-        except Exception as err:
-            print('Unable to compute the array!')
-            print('Error message:')
-            print(err)
-            print('Traceback:')
-            print(extract_tb(exc_info()[-1]))
-            self.create_map.text = "Compute histogram"
+        with open('packages/config.json', 'r') as json_file:
+            self.config = json.load(json_file)
+        self.config['t_zero'] = self.d3.text
+        with open('packages/config.json', 'w') as json_file:
+            json.dump(self.config, json_file)
 
     def callback_3_0(self, instance):
         self.create_plot.text = 'Loading...'
 
     def callback_3(self, instance):
+        if self.histogram_outdated(self.create_plot, "Create visualization"):
+            return
         try:
             config = json.dumps(self.config)
             config = json.loads(config,
@@ -2094,6 +2270,8 @@ class MainApp(App):
         self.create_cut_plot.text = 'Loading...'
 
     def callback_4(self, instance):
+        if self.histogram_outdated(self.create_cut_plot, "Make slices"):
+            return
         try:
             config = json.dumps(self.config)
             config = json.loads(config,
@@ -2253,6 +2431,8 @@ class MainApp(App):
         self.create_cut_fit_plot.text = 'Loading...'
 
     def callback_5(self, instance):
+        if self.histogram_outdated(self.create_cut_fit_plot, "Fit"):
+            return
         try:
             config = json.dumps(self.config)
             config = json.loads(config,
@@ -2395,6 +2575,8 @@ class MainApp(App):
             self.create_cut_fit_plot.text = "Fit"
 
     def callback_save_map_dat(self, instance):
+        if self.histogram_outdated():
+            return
         try:
             self.batch.save_map_dat()
         except Exception as err:
