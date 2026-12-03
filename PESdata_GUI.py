@@ -25,7 +25,10 @@ from kivy.uix.togglebutton import ToggleButton
 from kivy.uix.textinput import TextInput
 from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
+from kivy.uix.gridlayout import GridLayout
 from kivy.core.window import Window
+from kivy.core.image import Image as CoreImage
+from kivy.graphics import Color, Rectangle
 from kivy.clock import Clock
 from weakref import WeakKeyDictionary
 import json
@@ -130,6 +133,7 @@ def scan_dir(file_dir):
 FONT_REF_SIZE = (1920, 1080)
 FONT_SCALE_LIMITS = (0.5, 2.0)
 _font_sizes = WeakKeyDictionary()
+_qt_app = None
 
 
 def font_scale():
@@ -140,7 +144,47 @@ def font_scale():
 
 def center_text_input(widget, *args):
     pad_y = max(0, (widget.height - widget.line_height) / 2)
-    widget.padding = [6, pad_y, 6, pad_y]
+    pad_right = widget.height if hasattr(widget, 'icon_rect') else 6
+    widget.padding = [6, pad_y, pad_right, pad_y]
+
+
+def add_field_icon(field, icon, callback):
+    with field.canvas.after:
+        color = Color(1, 1, 1, 1)
+        rect = Rectangle(texture=CoreImage(icon).texture)
+    field.icon_rect = rect
+
+    def place(*args):
+        size = field.height * 0.6
+        rect.size = (size, size)
+        rect.pos = (field.right - size - (field.height - size) / 2,
+                    field.y + (field.height - size) / 2)
+
+    def release(dt):
+        color.rgba = (1, 1, 1, 1)
+        callback()
+
+    def touch_down(widget, touch):
+        x, y = rect.pos
+        w, h = rect.size
+        if x - 4 <= touch.x <= x + w + 4 and y - 4 <= touch.y <= y + h + 4:
+            color.rgba = (0.5, 0.5, 0.5, 1)
+            Clock.schedule_once(release, 0.1)
+            return True
+
+    field.bind(pos=place, size=place, on_touch_down=touch_down)
+    place()
+    center_text_input(field)
+
+
+def run_sort_key(name):
+    return (0, int(name), name) if name.isdigit() else (1, 0, name.lower())
+
+
+def list_runs(folder):
+    skip = {'', 'fig_output', 'netCDF_maps', 'ASCII_output'}
+    names = {n.split('.')[0] for n in os.listdir(folder) if not n.startswith('.')}
+    return sorted(names - skip, key=run_sort_key)
 
 
 def update_font_sizes(*args):
@@ -245,6 +289,8 @@ class MainApp(App):
                         )
         self.box1.add_widget(self.directory_input)
         self.directory_input.bind(on_double_tap=self.suggestion_dir)
+        add_field_icon(self.directory_input, 'packages/icon_folder.png',
+                       self.choose_folder)
 
         self.DLD_label = Label(
                             text="Detector:",
@@ -286,6 +332,8 @@ class MainApp(App):
                         )
         self.box2.add_widget(self.run_numbers_input)
         self.run_numbers_input.bind(on_double_tap=self.suggestion)
+        add_field_icon(self.run_numbers_input, 'packages/icon_list.png',
+                       self.choose_runs)
 
         self.DLD_toggle = ToggleButton(text='DLD4Q',
                                        state='down',
@@ -1241,6 +1289,137 @@ class MainApp(App):
     def on_stop(self):
         Window.unbind(size=update_font_sizes, children=update_font_sizes)
         Clock.unschedule(update_font_sizes)
+
+    def choose_folder(self):
+        global _qt_app
+        try:
+            from matplotlib.backends.qt_compat import QtWidgets
+            _qt_app = (QtWidgets.QApplication.instance()
+                       or QtWidgets.QApplication([]))
+            start = self.directory_input.text.strip()
+            if not os.path.isdir(start):
+                start = os.path.expanduser('~')
+            folder = QtWidgets.QFileDialog.getExistingDirectory(
+                None, 'Select data folder', start)
+            if folder:
+                self.directory_input.text = os.path.normpath(folder)
+        except Exception as err:
+            print(f'Unable to open the folder dialog: {err}')
+
+    def choose_runs(self):
+        folder = self.directory_input.text.strip()
+        try:
+            runs = list_runs(folder)
+        except OSError:
+            runs = []
+        typed = [r.strip() for r in self.run_numbers_input.text.split(',')
+                 if r.strip()]
+        content = BoxLayout(orientation='vertical', spacing=8, padding=8)
+        popup = Popup(title='Select runs', content=content,
+                      size_hint=(0.85, 0.85))
+
+        def make_button(text, callback, width=0.25):
+            button = Button(text=text, bold=True,
+                            background_color=config.kivy_color_button,
+                            font_name=config.kivy_font,
+                            font_size=config.kivy_font_size_title,
+                            color=config.kivy_color_white,
+                            size_hint=(width, 1))
+            button.bind(on_press=callback)
+            return button
+
+        if not runs:
+            content.add_widget(Label(
+                text=f'No runs found in:\n{folder}',
+                halign='center',
+                font_name=config.kivy_font,
+                font_size=config.kivy_font_size_title,
+                color=config.kivy_color_title))
+            row = BoxLayout(size_hint=(1, 0.15))
+            row.add_widget(make_button('Close', popup.dismiss, 1))
+            content.add_widget(row)
+            popup.open()
+            return
+
+        row_height = config.kivy_font_size * font_scale() * 1.8
+        toggles = {}
+        for run in runs:
+            toggles[run] = ToggleButton(
+                text=run,
+                state='down' if run in typed else 'normal',
+                font_name=config.kivy_font,
+                font_size=config.kivy_font_size,
+                size_hint=(1, None),
+                height=row_height)
+
+        top = BoxLayout(size_hint=(1, None), height=row_height, spacing=8)
+        top.add_widget(Label(text='Filter',
+                             font_name=config.kivy_font,
+                             font_size=config.kivy_font_size_title,
+                             color=config.kivy_color_title,
+                             bold=True,
+                             size_hint=(0.15, 1)))
+        filter_input = TextInput(multiline=False,
+                                 font_name=config.kivy_font,
+                                 font_size=config.kivy_font_size,
+                                 size_hint=(0.45, 1))
+        top.add_widget(filter_input)
+        counter = Label(font_name=config.kivy_font,
+                        font_size=config.kivy_font_size,
+                        color=config.kivy_color_title,
+                        size_hint=(0.4, 1))
+        top.add_widget(counter)
+        content.add_widget(top)
+
+        grid = GridLayout(cols=6, spacing=6, size_hint=(1, None))
+        grid.bind(minimum_height=grid.setter('height'))
+        scroll = ScrollView(bar_width=10, scroll_type=['bars', 'content'])
+        scroll.add_widget(grid)
+        content.add_widget(scroll)
+
+        def visible():
+            text = filter_input.text.strip().lower()
+            return [r for r in runs if text in r.lower()]
+
+        def update_counter(*args):
+            n = sum(t.state == 'down' for t in toggles.values())
+            counter.text = f'{n} of {len(runs)} runs selected'
+
+        def show(*args):
+            grid.clear_widgets()
+            for run in visible():
+                grid.add_widget(toggles[run])
+            update_font_sizes()
+
+        def select_all(*args):
+            for run in visible():
+                toggles[run].state = 'down'
+
+        def clear(*args):
+            for toggle in toggles.values():
+                toggle.state = 'normal'
+
+        def apply(*args):
+            chosen = [r for r in runs if toggles[r].state == 'down']
+            chosen += [r for r in typed if r not in toggles]
+            self.run_numbers_input.text = ','.join(chosen)
+            popup.dismiss()
+
+        for toggle in toggles.values():
+            toggle.bind(state=update_counter)
+        filter_input.bind(text=show)
+
+        buttons = BoxLayout(size_hint=(1, None), height=row_height * 1.4,
+                            spacing=8)
+        buttons.add_widget(make_button('Select all', select_all))
+        buttons.add_widget(make_button('Clear', clear))
+        buttons.add_widget(make_button('Apply', apply))
+        buttons.add_widget(make_button('Cancel', popup.dismiss))
+        content.add_widget(buttons)
+
+        show()
+        update_counter()
+        popup.open()
 
     def suggestion(self, instance):
         try:
