@@ -2354,6 +2354,13 @@ class read_file_MM(create_batch_WESPE):
         #         self.DLD_energy = f['dldTimeSteps'].values/1000
 
         self.DLD_energy = f[cols['t']].values/1000
+        
+        channel_t_cor = {0: 0, 1: -110, 2: -6, 3: -117, 4: 1959, 5: 1804, 6: 1842, 7: 1693}
+        if 'channel' in keys:
+            channel = f['channel'].values
+            for i in sorted(f['channel'].unique()):
+                if i in channel_t_cor:
+                    self.DLD_energy[channel == i] += channel_t_cor[i]/1000
 
         self.x = f[cols['x']]/1000
         self.y = f[cols['y']]/1000
