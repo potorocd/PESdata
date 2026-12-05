@@ -27,7 +27,7 @@ from matplotlib.widgets import RangeSlider
 import matplotlib
 from scipy.signal import savgol_filter
 import xarray as xr
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, TiffImagePlugin
 from lmfit.models import VoigtModel, ConstantModel
 import matplotlib.colors as colors
 import scipy
@@ -38,6 +38,7 @@ from pandas import read_parquet
 from timeit import default_timer as timer
 from re import findall
 from yaml import safe_load as yaml_safe_load
+import struct
 try:
     from julia.api import Julia
 except:
@@ -200,6 +201,86 @@ def biexponential_decay(x, tzero, sigma,
     comp_1 = amp1*exponential_decay(x, tzero, sigma, tconst1)
     comp_2 = amp2*exponential_decay(x, tzero, sigma, tconst2)
     return comp_1 + comp_2 + offset
+
+def igor_name(text, max_len=31):
+    '''
+    Convert text to a standard Igor Pro object name (letters, digits and
+    underscores, starting with a letter, at most 31 characters).
+    '''
+    name = re.sub(r'\W+', '_', str(text)).strip('_') or 'wave'
+    if not name[0].isalpha():
+        name = 'w' + name
+    return name[:max_len]
+
+
+def write_ibw(file_path, data, name, scaling=(), units=(), labels=(),
+              data_units='', note=''):
+    '''
+    Write a numpy array (up to 4 dimensions) as an Igor Binary Wave
+    (version 5) that Igor Pro can open directly.
+
+    scaling: (start, delta) for each dimension
+    units: unit string for each dimension
+    labels: axis name for each dimension (dimension label)
+    note: wave note text
+    '''
+    data = np.asarray(data)
+    if data.dtype == np.float32:
+        igor_type = 2
+    else:
+        data = data.astype(np.float64)
+        igor_type = 4
+    ndim = data.ndim
+    n_dim = list(data.shape) + [0] * (4 - ndim)
+    sf_a = [1.0] * 4
+    sf_b = [0.0] * 4
+    for i, (start, delta) in enumerate(scaling):
+        sf_b[i], sf_a[i] = float(start), float(delta)
+
+    def text_bytes(text):
+        return str(text).encode('latin-1', 'replace')
+
+    dim_units = [b''] * 4
+    dim_eunits = [b''] * 4
+    for i, unit in enumerate(units):
+        unit = text_bytes(unit)
+        if len(unit) <= 3:
+            dim_units[i] = unit
+        else:
+            dim_eunits[i] = unit
+    data_units = text_bytes(data_units)
+    data_eunits = b''
+    if len(data_units) > 3:
+        data_units, data_eunits = b'', data_units
+
+    dim_labels = [b''] * 4
+    for i, label in enumerate(labels):
+        if label:
+            block = text_bytes(label)[:31].ljust(32, b'\0')
+            dim_labels[i] = block + b'\0' * 32 * n_dim[i]
+
+    note = text_bytes(note.replace('\r\n', '\r').replace('\n', '\r'))
+    wave_data = data.ravel(order='F').astype('<f8' if igor_type == 4 else '<f4').tobytes()
+    seconds = calendar.timegm(gmtime()) + 2082844800  # Igor counts from 1904
+
+    wave_header = struct.pack(
+        '<iIIihh6sh32sii4i4d4d4s16shhddi4i4ii16ihhhbbiihhii',
+        0, seconds, seconds, data.size, igor_type, 0, b'', 1,
+        text_bytes(name)[:31], 0, 0, *n_dim, *sf_a, *sf_b,
+        data_units, b''.join(u.ljust(4, b'\0') for u in dim_units),
+        0, 0, 0.0, 0.0, 0, *[0] * 4, *[0] * 4, 0, *[0] * 16,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    bin_header = struct.pack(
+        '<hhiiii4i4iiii', 5, 0, len(wave_header) + len(wave_data), 0,
+        len(note), len(data_eunits), *[len(u) for u in dim_eunits],
+        *[len(lb) for lb in dim_labels], 0, 0, 0)
+    header = bin_header + wave_header
+    checksum = -sum(struct.unpack('<192h', header)) & 0xFFFF
+    header = header[:2] + struct.pack('<H', checksum) + header[4:]
+
+    with open(file_path, 'wb') as f:
+        f.write(header + wave_data + note + data_eunits
+                + b''.join(dim_eunits) + b''.join(dim_labels))
 
 
 class create_batch_WESPE:
@@ -665,6 +746,141 @@ class create_batch_WESPE:
             file_full = file_full + f'{order}_{delay_val} {y_units}.dat'
             np.savetxt(file_full, out, delimiter='    ')
             print(f"Saved as {file_full}")
+            
+    def map_export_info(self):
+        '''
+        Collect what the map exports (Igor, TIFF) need: the map to save
+        (the 3D map if the current visualization is based on it, otherwise
+        the 2D map), its name, a time stamp and a description of every axis.
+        '''
+        arr = self.Map_2D_plot
+        arr_3D = getattr(self, 'Map_3D', None)
+        if arr_3D is not None and arr_3D.ndim == 3:
+            same_axes = all(
+                dim in arr.dims
+                and arr.sizes[dim] == arr_3D.sizes[dim]
+                and np.allclose(arr.coords[dim].values,
+                                arr_3D.coords[dim].values)
+                for dim in ('Dim_y', 'Dim_x'))
+            if same_axes:
+                arr = arr_3D
+
+        ts = calendar.timegm(gmtime())
+        date_time = datetime.fromtimestamp(ts).strftime("%d.%m.%Y_%H-%M-%S")
+        axes = {}
+        for dim in arr.dims:
+            key = dim[-1]
+            alt = '_a' if arr.attrs.get(f'{key}_alt') is True else ''
+            values = arr.coords[dim].values.astype(float)
+            if len(values) > 1:
+                step = (values[-1] - values[0]) / (len(values) - 1)
+            else:
+                step = 1.0
+            axes[dim] = {
+                'name': arr.attrs.get(f'{key}_label{alt}', dim),
+                'unit': arr.attrs.get(f'{key}_units{alt}', ''),
+                'size': len(values),
+                'start': float(values[0]),
+                'step': float(step),
+                'uniform': bool(np.allclose(np.diff(values), step, rtol=0.01,
+                                            atol=abs(step) * 0.01)),
+                'values': values}
+        t0 = getattr(self, 't0', None)
+        info = {'software': 'PESdata',
+                'saved': date_time,
+                'runs': str(getattr(self, 'run_num_o', '')),
+                'time_zero': None if t0 is None else str(t0),
+                'normalized': arr.attrs.get('Normalized') is True}
+        name = arr.name or 'PESdata_map'
+        return arr, name, date_time, axes, info
+
+    def save_map_ibw(self):
+        '''
+        Method for saving the map from visualization as an Igor Binary
+        Wave (.ibw) that can be opened directly in Igor Pro.
+        The 3D map is saved if the current visualization is based on it,
+        otherwise the 2D map.
+        One can find the saved result in the 'Igor_output' folder.
+        '''
+        arr, name, date_time, axes, info = self.map_export_info()
+        path = self.file_dir + os.sep + 'Igor_output'
+        if os.path.isdir(path) is False:
+            os.mkdir(path)
+
+        # Igor rows = Dim_x, columns = Dim_y, layers = Dim_z
+        dims = [d for d in ('Dim_x', 'Dim_y', 'Dim_z') if d in arr.dims]
+        arr = arr.transpose(*dims)
+        name = igor_name(name)
+        file_base = path + os.sep + f'{date_time}_{name}'
+
+        note = [f'Saved by PESdata on {date_time}',
+                f'Loaded runs: {info["runs"]}']
+        for dim in dims:
+            ax = axes[dim]
+            note.append(f'{dim}: {ax["name"]} ({ax["unit"]}), {ax["size"]} '
+                        f'points, {ax["values"][0]:g} to {ax["values"][-1]:g}')
+            if not ax['uniform']:
+                key = dim[-1]
+                coord_name = igor_name(f'{name}_{key}')
+                write_ibw(f'{file_base}_{key}.ibw', ax['values'], coord_name,
+                          units=[ax['unit']], labels=[ax['name']],
+                          data_units=ax['unit'],
+                          note=f'{ax["name"]} values of {name}')
+                note.append(f'{dim} is not evenly spaced: exact values in '
+                            f'{coord_name}')
+                print(f"Saved as {file_base}_{key}.ibw")
+        note.append(f'Time zero: {info["time_zero"]}')
+        note.append(f'Normalized: {info["normalized"]}')
+
+        write_ibw(file_base + '.ibw', arr.values, name,
+                  scaling=[(axes[d]['start'], axes[d]['step']) for d in dims],
+                  units=[axes[d]['unit'] for d in dims],
+                  labels=[axes[d]['name'] for d in dims],
+                  note='\n'.join(note))
+        print(f"Saved as {file_base}.ibw")
+
+    def save_map_tiff(self):
+        '''
+        Method for saving the map from visualization as a 32-bit float TIFF
+        image. A 2D map is saved as one image (rows = Dim_y, columns = Dim_x),
+        a 3D map as a stack with one image per Dim_z value.
+        The axes (name, unit, start, step and all values) and the run
+        information are stored as JSON in the ImageDescription tag.
+        One can find the saved result in the 'TIFF_output' folder.
+        '''
+        arr, name, date_time, axes, info = self.map_export_info()
+        path = self.file_dir + os.sep + 'TIFF_output'
+        if os.path.isdir(path) is False:
+            os.mkdir(path)
+
+        if arr.ndim == 3:
+            dims = ['Dim_z', 'Dim_y', 'Dim_x']
+            roles = ['pages', 'rows', 'columns']
+        else:
+            dims = ['Dim_y', 'Dim_x']
+            roles = ['rows', 'columns']
+        data = arr.transpose(*dims).values.astype(np.float32)
+        pages = data if data.ndim == 3 else data[np.newaxis]
+
+        meta = dict(info)
+        meta['shape'] = {role: axes[dim]['size']
+                         for role, dim in zip(roles, dims)}
+        meta['axes'] = {}
+        for role, dim in zip(roles, dims):
+            ax = dict(axes[dim])
+            ax['values'] = ax['values'].tolist()
+            meta['axes'][role] = ax
+
+        tags = TiffImagePlugin.ImageFileDirectory_v2()
+        tags[270] = json.dumps(meta)
+        tags[305] = 'PESdata'
+        images = [Image.fromarray(page) for page in pages]
+        file_name = path + os.sep + f'{date_time}_{igor_name(name)}.tiff'
+        images[0].save(file_name, save_all=True, append_images=images[1:],
+                       tiffinfo=tags)
+        print(f"Saved as {file_name}")
+
+
 
     def axs_plot(self, axs, dif_3D=False):
         # Loading configs from json file.

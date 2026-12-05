@@ -26,10 +26,12 @@ from kivy.uix.textinput import TextInput
 from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.gridlayout import GridLayout
+from kivy.uix.spinner import Spinner, SpinnerOption
 from kivy.core.window import Window
 from kivy.core.image import Image as CoreImage
-from kivy.graphics import Color, Rectangle
+from kivy.graphics import Color, Rectangle, Triangle
 from kivy.clock import Clock
+from kivy.utils import get_color_from_hex
 from weakref import WeakKeyDictionary
 import threading
 from importlib.util import find_spec
@@ -254,7 +256,7 @@ def format_size(size):
 
 
 def list_runs(folder):
-    skip = {'', 'fig_output', 'netCDF_maps', 'ASCII_output'}
+    skip = {'', 'fig_output', 'netCDF_maps', 'ASCII_output', 'Igor_output', 'TIFF_output'}
     sizes = {}
     for entry in os.scandir(folder):
         name = entry.name.split('.')[0]
@@ -282,6 +284,48 @@ def update_font_sizes(*args):
             if new != current:
                 widget.font_size = new
             _font_sizes[widget] = (base, new)
+
+
+def format_spinner(value, values):
+    spinner = Spinner(text=value if value in values else values[0],
+                      values=values,
+                      bold=True,
+                      background_color=config.kivy_color_button,
+                      font_name=config.kivy_font,
+                      font_size=config.kivy_font_size_title,
+                      color=config.kivy_color_white,
+                      size_hint=(0.08, 1),
+                      pos_hint={"center_x": 0.5, "center_y": 0.5},
+                      option_cls=lambda **kwargs: SpinnerOption(
+                          bold=True,
+                          background_color=config.kivy_color_button,
+                          font_name=config.kivy_font,
+                          font_size=config.kivy_font_size_title,
+                          color=config.kivy_color_white,
+                          **kwargs))
+    with spinner.canvas.after:
+        arrow_color = Color(rgba=get_color_from_hex(config.kivy_color_white))
+        arrow = Triangle()
+
+    def redraw(*args):
+        w = spinner.font_size * 0.45
+        right = spinner.right - w * 0.6
+        y = spinner.center_y
+        arrow.points = (right - w, y + w / 4, right, y + w / 4,
+                        right - w / 2, y - w / 4)
+        spinner.padding = (0, 0, w * 2.4, 0)
+
+    def resize_options(*args):
+        for option in spinner._dropdown.container.children:
+            option.height = spinner.height
+
+    def fade(instance, disabled):
+        arrow_color.a = 0.3 if disabled else 1
+
+    spinner.bind(pos=redraw, size=redraw, font_size=redraw,
+                 height=resize_options, is_open=resize_options,
+                 disabled=fade)
+    return spinner
 
 
 class MainApp(App):
@@ -949,17 +993,23 @@ class MainApp(App):
         self.create_plot.bind(on_release=self.callback_3)
         self.box11.add_widget(self.create_plot)
 
-        save_map_dat = Button(text="Save ASCII",
-                              bold=True,
-                              background_color=config.kivy_color_button,
-                              font_name=config.kivy_font,
-                              font_size=config.kivy_font_size_title,
-                              color=config.kivy_color_white,
-                              size_hint=(0.2, 1),
-                              pos_hint={"center_x": 0.5, "center_y": 0.5}
-                              )
-        save_map_dat.bind(on_press=self.callback_save_map_dat)
-        self.box11.add_widget(save_map_dat)
+        save_map = Button(text="Save",
+                          bold=True,
+                          background_color=config.kivy_color_button,
+                          font_name=config.kivy_font,
+                          font_size=config.kivy_font_size_title,
+                          color=config.kivy_color_white,
+                          size_hint=(0.12, 1),
+                          pos_hint={"center_x": 0.5, "center_y": 0.5}
+                          )
+        save_map.bind(on_press=self.callback_save_map)
+        self.box11.add_widget(save_map)
+
+        self.save_map_format = format_spinner(
+            getattr(config, 'map_export_format', '.dat'),
+            ('.dat', '.ibw', '.tiff'))
+        self.save_map_format.bind(text=self.save_map_format_callback)
+        self.box11.add_widget(self.save_map_format)
 
         self.create_plot_mode = ToggleButton(
                                      text='Mode: PyQt',
@@ -1360,9 +1410,11 @@ class MainApp(App):
         self.busy = False
         self.job = None
         self.needs_compute = False
+        self.reset_save_text = lambda dt: None
         self.action_buttons = [self.upload_runs, settings_popup,
                                self.create_map, self.create_plot,
-                               save_map_dat, self.create_cut_plot,
+                               save_map, self.save_map_format,
+                               self.create_cut_plot,
                                self.create_cut_fit_plot, save_cut_dat]
 
         Window.bind(size=update_font_sizes, children=update_font_sizes)
@@ -1389,8 +1441,8 @@ class MainApp(App):
         for b in self.action_buttons:
             if b is not button:
                 b.disabled = True
-        color = button.background_color
-        button.background_color = (0.75, 0.3, 0.3, 1)
+        normal = button.background_normal
+        button.background_normal = button.background_down
         start = monotonic()
 
         def tick(dt):
@@ -1407,7 +1459,7 @@ class MainApp(App):
             ticker.cancel()
             for b in self.action_buttons:
                 b.disabled = False
-            button.background_color = color
+            button.background_normal = normal
             button.text = idle_text
             self.busy = False
             if isinstance(failed, JobCancelled):
@@ -1599,7 +1651,7 @@ class MainApp(App):
             item = items[-1]
             listdir = sorted(os.listdir(self.directory_input.text))
             listdir = [i.split('.')[0] for i in listdir]
-            for i in ['fig_output', 'netCDF_maps', 'ASCII_output']:
+            for i in ['fig_output', 'netCDF_maps', 'ASCII_output', 'Igor_output', 'TIFF_output']:
                 try:
                     listdir.remove(i)
                 except:
@@ -1625,7 +1677,7 @@ class MainApp(App):
             else:
                 listdir = sorted(os.listdir(items[0] + os.sep))
             listdir = [i.split('.')[0] for i in listdir]
-            for i in ['fig_output', 'netCDF_maps', 'ASCII_output']:
+            for i in ['fig_output', 'netCDF_maps', 'ASCII_output', 'Igor_output', 'TIFF_output']:
                 try:
                     listdir.remove(i)
                 except:
@@ -2601,16 +2653,47 @@ class MainApp(App):
             print(extract_tb(exc_info()[-1]))
             self.create_cut_fit_plot.text = "Fit"
 
-    def callback_save_map_dat(self, instance):
-        if self.histogram_outdated():
+    def save_map_format_callback(self, instance, value):
+        with open('packages/config.json', 'r') as json_file:
+            self.config = json.load(json_file)
+        self.config['map_export_format'] = value
+        with open('packages/config.json', 'w') as json_file:
+            json.dump(self.config, json_file)
+
+    def callback_save_map(self, instance):
+        if self.busy or self.histogram_outdated():
             return
-        try:
-            self.batch.save_map_dat()
-        except Exception as err:
-            print('Error message:')
-            print(err)
-            print('Traceback:')
-            print(extract_tb(exc_info()[-1]))
+        save = {'.dat': self.batch.save_map_dat,
+                '.ibw': self.batch.save_map_ibw,
+                '.tiff': self.batch.save_map_tiff}[self.save_map_format.text]
+        self.busy = True
+        for b in self.action_buttons:
+            if b is not instance:
+                b.disabled = True
+        normal = instance.background_normal
+        instance.background_normal = instance.background_down
+        instance.text = 'Saving...'
+        Clock.unschedule(self.reset_save_text)
+
+        def finish(failed):
+            for b in self.action_buttons:
+                b.disabled = False
+            instance.background_normal = normal
+            instance.text = 'Failed' if failed else 'Saved'
+            self.busy = False
+            self.reset_save_text = lambda dt: setattr(instance, 'text', 'Save')
+            Clock.schedule_once(self.reset_save_text, 2)
+
+        def worker():
+            try:
+                save()
+            except Exception as err:
+                report_error('Saving failed.', err)
+                Clock.schedule_once(lambda dt: finish(True))
+                return
+            Clock.schedule_once(lambda dt: finish(False))
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def callback_save_cut_dat(self, instance):
         try:
