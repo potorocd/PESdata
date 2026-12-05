@@ -43,6 +43,7 @@ from datetime import datetime
 from types import SimpleNamespace
 import matplotlib.pyplot as plt
 from sys import exc_info
+import sys
 from traceback import extract_tb
 
 dir_path = os.path.dirname(os.path.realpath(__file__))
@@ -187,6 +188,29 @@ def add_field_icon(field, icon, callback):
     field.bind(pos=place, size=place, on_touch_down=touch_down)
     place()
     center_text_input(field)
+
+
+def process_qt_events(*args):
+    if 'matplotlib.backends.qt_compat' not in sys.modules:
+        return
+    from matplotlib.backends.qt_compat import QtWidgets
+    qt_app = QtWidgets.QApplication.instance()
+    if qt_app is None:
+        return
+    qt_app.processEvents()
+    for window in qt_app.topLevelWidgets():
+        if not (isinstance(window, QtWidgets.QMainWindow) and window.isVisible()):
+            continue
+        state = window.property('pesdata_raise')
+        if state is None:
+            window.setProperty('pesdata_raise', 1)
+            title = window.windowTitle()
+            window.setWindowTitle(title + ' ')
+            window.setWindowTitle(title)
+        elif state == 1:
+            window.setProperty('pesdata_raise', 2)
+            window.raise_()
+            window.activateWindow()
 
 
 class JobCancelled(Exception):
@@ -1343,6 +1367,8 @@ class MainApp(App):
 
         Window.bind(size=update_font_sizes, children=update_font_sizes)
         Clock.schedule_interval(update_font_sizes, 0.25)
+        if sys.platform.startswith('linux'):
+            Clock.schedule_interval(process_qt_events, 1 / 30)
         print('***PESdata is running***')
 
         return self.window
@@ -1350,6 +1376,7 @@ class MainApp(App):
     def on_stop(self):
         Window.unbind(size=update_font_sizes, children=update_font_sizes)
         Clock.unschedule(update_font_sizes)
+        Clock.unschedule(process_qt_events)
 
     def run_in_background(self, button, busy_text, idle_text, work, done,
                           error_text, cancel='abandon', background=True):
