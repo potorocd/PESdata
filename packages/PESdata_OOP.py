@@ -207,6 +207,13 @@ def biexponential_decay(x, tzero, sigma,
     comp_2 = amp2*exponential_decay(x, tzero, sigma, tconst2)
     return comp_1 + comp_2 + offset
 
+
+def zero_centered(vmin, vmax):
+    limit = max(abs(vmin), abs(vmax))
+    if limit == 0 or not np.isfinite(limit):
+        limit = 1
+    return -limit, limit
+
 def igor_name(text, max_len=31):
     '''
     Convert text to a standard Igor Pro object name (letters, digits and
@@ -474,7 +481,7 @@ class create_batch_WESPE:
         t_axis_step = int(-2.5*t_axis_step)
         norm = self.Map_2D_plot.loc[t_axis_step:].mean('Dim_y')
         self.Map_2D_dif = self.Map_2D_plot - norm
-        self.Map_2D_dif.attrs = attrs
+        self.Map_2D_dif.attrs = dict(attrs, difference=True)
 
     def set_BE(self):
         '''
@@ -1057,8 +1064,11 @@ class create_batch_WESPE:
                 self.map_z_tick = self.map_z_tick*config.map_scale
                 if vmin < 0:
                     vmin = vmin*config.map_scale
+                difference = self.Map_2D_plot.attrs.get('difference') is True
+                if difference:
+                    vmin, vmax = zero_centered(vmin, vmax)
 
-                if TwoSlopeNorm < 1 and TwoSlopeNorm > 0:
+                if TwoSlopeNorm < 1 and TwoSlopeNorm > 0 and not difference:
                     im1 = axs.imshow(image_data, origin='upper',
                                      interpolation=interpolation,
                                      extent=extent,
@@ -1104,22 +1114,14 @@ class create_batch_WESPE:
                     self.map_z_tick = self.map_z_tick*config.map_scale
                     if vmin < 0:
                         vmin = vmin*config.map_scale
+                    vmin, vmax = zero_centered(vmin, vmax)
 
-                    if TwoSlopeNorm < 1 and TwoSlopeNorm > 0:
-                        im1 = axs.imshow(image_data, origin='upper',
-                                         interpolation=interpolation,
-                                         extent=extent,
-                                         cmap=config.cmap, aspect='auto',
-                                         norm=colors.TwoSlopeNorm(vmin=vmin,
-                                                                  vcenter=TwoSlopeNorm*vmax,
-                                                                  vmax=vmax))
-                    else:
-                        im1 = axs.imshow(image_data, origin='upper',
-                                         interpolation=interpolation,
-                                         extent=extent,
-                                         vmin=vmin,
-                                         vmax=vmax,
-                                         cmap=config.cmap, aspect='auto')
+                    im1 = axs.imshow(image_data, origin='upper',
+                                     interpolation=interpolation,
+                                     extent=extent,
+                                     vmin=vmin,
+                                     vmax=vmax,
+                                     cmap=config.cmap, aspect='auto')
     
                     divider = make_axes_locatable(axs)
                     cax2 = divider.append_axes("right", size="5%", pad='5%')
@@ -1165,6 +1167,7 @@ class create_batch_WESPE:
                         vmin = np.min(image_data)
                         # vmax = np.max(image_data[np.where(image_data<np.mean(image_data)*1000)])*config.map_scale
                         vmax = np.max(image_data)
+                        vmin, vmax = zero_centered(vmin, vmax)
                         im1.set_data(image_data)
     
                         self.map_z_tick = (vmax - vmin)/config.map_n_ticks_z
@@ -1176,11 +1179,7 @@ class create_batch_WESPE:
                         if self.map_z_tick == 0:
                             self.map_z_tick = 1
     
-                        if TwoSlopeNorm < 1 and TwoSlopeNorm > 0:
-                            im1.set_clim(vmin=vmin, vmax=vmax,
-                                         vcenter=TwoSlopeNorm*vmax)
-                        else:
-                            im1.set_clim(vmin=vmin, vmax=vmax)
+                        im1.set_clim(vmin=vmin, vmax=vmax)
                         self.cbar.set_ticks(MultipleLocator(self.map_z_tick))
                         # plt.gcf().canvas.draw_idle()
                         # plt.gcf().canvas.draw()
@@ -1987,7 +1986,7 @@ class read_file_WESPE:
         t_axis_step = int(-2.5*t_axis_step)
         norm = self.Map_2D_plot.loc[t_axis_step:].mean('Dim_y')
         self.Map_2D_dif = self.Map_2D_plot - norm
-        self.Map_2D_dif.attrs = attrs
+        self.Map_2D_dif.attrs = dict(attrs, difference=True)
 
     def set_BE(self):
         '''
@@ -3184,7 +3183,7 @@ class read_file_MM(create_batch_WESPE):
         t_axis_step = int(-2.5*t_axis_step)
         norm = self.Map_2D_plot.loc[t_axis_step:].mean('Dim_y')
         self.Map_2D_dif = self.Map_2D_plot - norm
-        self.Map_2D_dif.attrs = attrs
+        self.Map_2D_dif.attrs = dict(attrs, difference=True)
 
     def set_BE(self):
         '''
