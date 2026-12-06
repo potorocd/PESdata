@@ -286,25 +286,64 @@ def update_font_sizes(*args):
             _font_sizes[widget] = (base, new)
 
 
-def format_spinner(value, values):
+SAVE_NC_OPTIONS = {'off': 'Off', 'on': 'On', 'overwrite': 'Overwrite'}
+BAM_COR_OPTIONS = {'off': 'Off', 'bam': 'BAM', 'lam': 'LAM'}
+
+
+def option_text(options, value, default):
+    value = str(value).lower()
+    if options is BAM_COR_OPTIONS and value == 'on':
+        value = 'bam'
+    return options.get(value, default)
+
+
+def option_value(options, text):
+    return {v: k for k, v in options.items()}[text]
+
+
+def fit_text(widget):
+    if widget.halign == 'left':
+        widget.bind(size=lambda w, size: setattr(w, 'text_size', size))
+    return widget
+
+
+def format_spinner(value, values, light=False):
+    if light:
+        image = 'atlas://data/images/defaulttheme/textinput'
+        style = dict(background_normal=image,
+                     background_down=image,
+                     background_color=(1, 1, 1, 1),
+                     font_name=config.kivy_font,
+                     font_size=config.kivy_font_size,
+                     color=(0, 0, 0, 1),
+                     halign='left',
+                     valign='middle',
+                     padding=(6, 0))
+        arrow_rgba = (0.2, 0.2, 0.2, 1)
+    else:
+        style = dict(bold=True,
+                     background_color=config.kivy_color_button,
+                     font_name=config.kivy_font,
+                     font_size=config.kivy_font_size_title,
+                     color=config.kivy_color_white)
+        arrow_rgba = get_color_from_hex(config.kivy_color_white)
     spinner = Spinner(text=value if value in values else values[0],
                       values=values,
-                      bold=True,
-                      background_color=config.kivy_color_button,
-                      font_name=config.kivy_font,
-                      font_size=config.kivy_font_size_title,
-                      color=config.kivy_color_white,
                       size_hint=(0.08, 1),
                       pos_hint={"center_x": 0.5, "center_y": 0.5},
-                      option_cls=lambda **kwargs: SpinnerOption(
-                          bold=True,
-                          background_color=config.kivy_color_button,
-                          font_name=config.kivy_font,
-                          font_size=config.kivy_font_size_title,
-                          color=config.kivy_color_white,
-                          **kwargs))
+                      option_cls=lambda **kwargs: fit_text(SpinnerOption(
+                          **style, **kwargs)),
+                      **style)
+    if light:
+        fit_text(spinner)
+        container = spinner._dropdown.container
+        with container.canvas.before:
+            Color(1, 1, 1, 1)
+            backing = Rectangle()
+        container.bind(pos=lambda w, pos: setattr(backing, 'pos', pos),
+                       size=lambda w, size: setattr(backing, 'size', size))
     with spinner.canvas.after:
-        arrow_color = Color(rgba=get_color_from_hex(config.kivy_color_white))
+        arrow_color = Color(rgba=arrow_rgba)
         arrow = Triangle()
 
     def redraw(*args):
@@ -313,7 +352,10 @@ def format_spinner(value, values):
         y = spinner.center_y
         arrow.points = (right - w, y + w / 4, right, y + w / 4,
                         right - w / 2, y - w / 4)
-        spinner.padding = (0, 0, w * 2.4, 0)
+        if light:
+            spinner.padding = (6, 0, w * 2.4, 0)
+        else:
+            spinner.padding = (0, 0, w * 2.4, 0)
 
     def resize_options(*args):
         for option in spinner._dropdown.container.children:
@@ -2774,25 +2816,6 @@ class MainApp(App):
                                    font_name=config.kivy_font,
                                    )
 
-        kivy_font = Label(
-                    text="App font",
-                    font_size=config.kivy_font_size_title,
-                    color=config.kivy_color_title,
-                    bold=True,
-                    font_name=config.kivy_font,
-                    size_hint=(0.5, 1),
-                    halign='center'
-                    )
-
-        self.kivy_font_value = TextInput(text=str(config.kivy_font),
-                                         multiline=False,
-                                         pos_hint={"center_x": 0.5,
-                                                   "center_y": 0.5},
-                                         size_hint=(0.5, 1),
-                                         font_name=config.kivy_font,
-                                         font_size=config.kivy_font_size
-                                         )
-
         kivy_font_size = Label(
                     text="App font size",
                     font_size=config.kivy_font_size_title,
@@ -3031,14 +3054,25 @@ class MainApp(App):
                         halign='center'
                         )
 
-        self.save_nc_value = TextInput(text=str(config.save_nc),
-                                       multiline=False,
-                                       pos_hint={"center_x": 0.5,
-                                                 "center_y": 0.5},
-                                       size_hint=(0.5, 1),
-                                       font_name=config.kivy_font,
-                                       font_size=config.kivy_font_size
-                                       )
+        self.save_nc_value = format_spinner(
+            option_text(SAVE_NC_OPTIONS, config.save_nc, 'On'),
+            tuple(SAVE_NC_OPTIONS.values()), light=True)
+        self.save_nc_value.size_hint = (0.5, 1)
+
+        bam_cor = Label(
+                        text="Delay correction",
+                        font_size=config.kivy_font_size_title,
+                        color=config.kivy_color_title,
+                        bold=True,
+                        font_name=config.kivy_font,
+                        size_hint=(0.5, 1),
+                        halign='center'
+                        )
+
+        self.bam_cor_value = format_spinner(
+            option_text(BAM_COR_OPTIONS, config.BAM_cor, 'Off'),
+            tuple(BAM_COR_OPTIONS.values()), light=True)
+        self.bam_cor_value.size_hint = (0.5, 1)
 
         line_width_d = Label(
                         text="Line width",
@@ -3246,14 +3280,14 @@ class MainApp(App):
         box13.add_widget(self.line_op_t0_line_value)
 
         box0.add_widget(kivy_app_section)
-        box1.add_widget(kivy_font)
-        box1.add_widget(self.kivy_font_value)
-        box2.add_widget(kivy_font_size)
-        box2.add_widget(self.kivy_font_size_value)
-        box3.add_widget(kivy_font_size_title)
-        box3.add_widget(self.kivy_font_size_title_value)
-        box4.add_widget(save_nc)
-        box4.add_widget(self.save_nc_value)
+        box1.add_widget(kivy_font_size)
+        box1.add_widget(self.kivy_font_size_value)
+        box2.add_widget(kivy_font_size_title)
+        box2.add_widget(self.kivy_font_size_title_value)
+        box3.add_widget(save_nc)
+        box3.add_widget(self.save_nc_value)
+        box4.add_widget(bam_cor)
+        box4.add_widget(self.bam_cor_value)
 
         box5.add_widget(slice_section)
         box6.add_widget(line_type_d)
@@ -3338,7 +3372,6 @@ class MainApp(App):
         popupWindow.open()
 
     def callback_save_settings(self, instance):
-        self.config['kivy_font'] = self.kivy_font_value.text
         self.config['kivy_font_size'] = float(self.kivy_font_size_value.text)
         self.config['kivy_font_size_title'] = float(self.kivy_font_size_title_value.text)
         self.config['font_family'] = self.font_family_value.text
@@ -3351,7 +3384,10 @@ class MainApp(App):
         self.config['cmap'] = self.cmap_value.text
         self.config['TwoSlopeNorm'] = float(self.map_scale_value.text)
         self.config['line_type_d'] = self.line_type_d_value.text
-        self.config['save_nc'] = self.save_nc_value.text
+        self.config['save_nc'] = option_value(SAVE_NC_OPTIONS,
+                                              self.save_nc_value.text)
+        self.config['BAM_cor'] = option_value(BAM_COR_OPTIONS,
+                                              self.bam_cor_value.text)
         self.config['line_width_d'] = float(self.line_width_d_value.text)
         self.config['marker_size_d'] = float(self.marker_size_d_value.text)
         self.config['line_op_d'] = float(self.line_op_d_value.text)
@@ -3585,7 +3621,6 @@ class MainApp(App):
         config = json.dumps(self.config)
         config = json.loads(config, object_hook=lambda d: SimpleNamespace(**d))
 
-        self.kivy_font_value.text = str(config.kivy_font)
         self.kivy_font_size_value.text = str(config.kivy_font_size)
         self.kivy_font_size_title_value.text = str(config.kivy_font_size_title)
         self.font_family_value.text = str(config.font_family)
@@ -3598,7 +3633,10 @@ class MainApp(App):
         self.cmap_value.text = str(config.cmap)
         self.map_scale_value.text = str(config.TwoSlopeNorm)
         self.line_type_d_value.text = str(config.line_type_d)
-        self.save_nc_value.text = str(config.save_nc)
+        self.save_nc_value.text = option_text(SAVE_NC_OPTIONS,
+                                              config.save_nc, 'On')
+        self.bam_cor_value.text = option_text(BAM_COR_OPTIONS,
+                                              config.BAM_cor, 'Off')
         self.line_width_d_value.text = str(config.line_width_d)
         self.marker_size_d_value.text = str(config.marker_size_d)
         self.line_op_d_value.text = str(config.line_op_d)

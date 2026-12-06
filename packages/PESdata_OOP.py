@@ -1491,7 +1491,7 @@ class read_file_WESPE:
                 self.PE = int(self.PE[0])
             if self.is_static is False:
                 try:
-                    if config.BAM_cor == 'on':
+                    if str(config.BAM_cor).lower() in ('on', 'bam'):
                         self.DLD_delay = f.get(f'{self.hdf5_path}/delay_corrBAM')[0]
                     else:
                         self.DLD_delay = f.get(f'{self.hdf5_path}/delay')[0]
@@ -1573,7 +1573,7 @@ class read_file_WESPE:
                     self.PE = 0
             if self.is_static is False:
                 try:
-                    if config.BAM_cor == 'on':
+                    if str(config.BAM_cor).lower() in ('on', 'bam'):
                         self.DLD_delay = f['delay_corrBAM'].values
                     else:
                         self.DLD_delay = f['delay'].values
@@ -2506,7 +2506,7 @@ class read_file_MM(create_batch_WESPE):
 
         # print(f.keys())
 
-        MM_TO_PS = 6.670816587202864
+        MM_TO_PS = 6.670999632596193 # 6.670816587202864 / these values are extracted from data files
         column_rules = {'train': (['trainId', 'train_id'], [{'train'}], set()),
                         'pulse': (['pulseId', 'pulse_id'], [{'pulse'}], {'energy', 'diode'}),
                         'x': (['x', 'dldPosX'], [{'x'}], set()),
