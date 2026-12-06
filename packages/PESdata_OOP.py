@@ -49,7 +49,12 @@ except:
     pass
 
 # Dictionary for colors
-color_dict = {
+class ColorDict(dict):
+    def __missing__(self, key):
+        return matplotlib.colormaps['tab20']((key - len(self)) % 20)
+
+
+color_dict = ColorDict({
   0: 'blue',
   1: 'tab:red',
   2: 'black',
@@ -59,7 +64,7 @@ color_dict = {
   6: 'tab:cyan',
   7: 'magenta',
   8: 'yellow'
-}
+})
 
 
 class CasaXPS_file:
@@ -211,6 +216,10 @@ def igor_name(text, max_len=31):
     if not name[0].isalpha():
         name = 'w' + name
     return name[:max_len]
+
+def run_sort_key(run):
+    numbers = re.findall(r'\d+', str(run))
+    return (int(numbers[-1]) if numbers else -1, str(run))
 
 
 def write_ibw(file_path, data, name, scaling=(), units=(), labels=(),
@@ -1285,19 +1294,11 @@ class create_batch_WESPE:
                                 fontsize=config.font_size_axis*0.8)
 
             run_list_s = self.run_num.split(', ')
-            try:
-                run_list = [int(i) for i in run_list_s]
-                run_list.sort()
-            except ValueError:
-                run_list = run_list_s
-            if len(run_list) == 1:
+            if len(run_list_s) == 1:
                 run_string = f'Run {run_list_s[0]}'
-            elif len(run_list) > 4:
-                try:
-                    run_string = f'Runs {np.min(run_list)}-{np.max(run_list)}'
-                except:
-                    run_list = [int(i.split('_')[-1]) for i in run_list]
-                    run_string = f'Runs {np.min(run_list)}-{np.max(run_list)}'
+            elif len(run_list_s) > 4:
+                run_list = sorted(run_list_s, key=run_sort_key)
+                run_string = f'Runs {run_list[0]}-{run_list[-1]}'
             else:
                 run_list_s = [str(i) for i in run_list_s]
                 run_string = ', '.join(run_list_s)
