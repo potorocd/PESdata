@@ -208,6 +208,17 @@ def biexponential_decay(x, tzero, sigma,
     return comp_1 + comp_2 + offset
 
 
+def delay_tag(config, is_static):
+    if is_static:
+        return ''
+    correction = str(getattr(config, 'BAM_cor', 'off')).lower()
+    correction = {'on': 'bam'}.get(correction, correction)
+    tag = f'_{correction}' if correction in ('bam', 'lam') else ''
+    if str(getattr(config, 'delay_sign', '+')).strip() == '-':
+        tag += '_neg'
+    return tag
+
+
 def z_profile(divider, z, counts):
     ax = divider.append_axes("right", size="12%", pad="2%")
     counts = np.asarray(counts, dtype=float)
@@ -1624,6 +1635,10 @@ class read_file_WESPE:
                 self.DLD_delay = np.full(self.DLD_energy.shape, self.static)
             del f
 
+        self.delay_tag = delay_tag(config, self.is_static)
+        if self.delay_tag.endswith('_neg'):
+            self.DLD_delay = -np.asarray(self.DLD_delay)
+
         self.info = []
         self.info.append(f'File name: {self.file_full.split(os.sep)[-1]} / Electrons detected: {self.e_num}')
         self.info.append(f'Detector: {self.DLD} / KE: {self.KE} eV / PE: {self.PE} eV / Static: {str(self.is_static)}')
@@ -1736,7 +1751,8 @@ class read_file_WESPE:
         save_path = save_path + f"_{self.DLD}_{energy_step}eV"
         save_path = save_path + f"_{delay_step}ps"
         save_path = save_path + f"_{self.Macro_B_filter}"
-        save_path = save_path + f"_{self.Micro_B_filter}.nc"
+        save_path = save_path + f"_{self.Micro_B_filter}"
+        save_path = save_path + f"{getattr(self, 'delay_tag', '')}.nc"
         try:
             # if self.ordinate != 'delay':
             #     raise FileNotFoundError
@@ -2688,6 +2704,10 @@ class read_file_MM(create_batch_WESPE):
             self.DLD_delay = np.full(self.DLD_energy.shape, self.static)
         del f
 
+        self.delay_tag = delay_tag(config, self.is_static)
+        if self.delay_tag.endswith('_neg'):
+            self.DLD_delay = -np.asarray(self.DLD_delay)
+
         self.info = []
         self.info.append(f'File name: {self.file_full.split(os.sep)[-1]} / Electrons detected: {self.e_num}')
         self.info.append(f'Detector: {self.detector} / KE: {self.KE} eV / PE: {self.PE} eV / Static: {str(self.is_static)}')
@@ -2827,7 +2847,8 @@ class read_file_MM(create_batch_WESPE):
             self.z_step = z_step
             save_path = save_path + f"_{z_step}ps"
         save_path = save_path + f"_{self.Macro_B_filter}"
-        save_path = save_path + f"_{self.Micro_B_filter}.nc"
+        save_path = save_path + f"_{self.Micro_B_filter}"
+        save_path = save_path + f"{getattr(self, 'delay_tag', '')}.nc"
         try:
             if save != 'on':
                 raise FileNotFoundError

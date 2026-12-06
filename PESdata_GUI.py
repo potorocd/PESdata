@@ -3274,7 +3274,7 @@ class MainApp(App):
         self.save_nc_value.size_hint = (0.5, 1)
 
         bam_cor = Label(
-                        text="Delay correction",
+                        text="Delay correction / sign",
                         font_size=config.kivy_font_size_title,
                         color=config.kivy_color_title,
                         bold=True,
@@ -3286,7 +3286,11 @@ class MainApp(App):
         self.bam_cor_value = format_spinner(
             option_text(BAM_COR_OPTIONS, config.BAM_cor, 'Off'),
             tuple(BAM_COR_OPTIONS.values()), light=True)
-        self.bam_cor_value.size_hint = (0.5, 1)
+        self.bam_cor_value.size_hint = (0.3, 1)
+
+        self.delay_sign_value = format_spinner(
+            str(getattr(config, 'delay_sign', '+')), ('+', '-'), light=True)
+        self.delay_sign_value.size_hint = (0.2, 1)
 
         line_width_d = Label(
                         text="Line width",
@@ -3502,6 +3506,7 @@ class MainApp(App):
         box3.add_widget(self.save_nc_value)
         box4.add_widget(bam_cor)
         box4.add_widget(self.bam_cor_value)
+        box4.add_widget(self.delay_sign_value)
 
         box5.add_widget(slice_section)
         box6.add_widget(line_type_d)
@@ -3602,6 +3607,7 @@ class MainApp(App):
                                               self.save_nc_value.text)
         self.config['BAM_cor'] = option_value(BAM_COR_OPTIONS,
                                               self.bam_cor_value.text)
+        self.config['delay_sign'] = self.delay_sign_value.text
         stored = read_config()
         for key in FIELD_DEFAULTS:
             if key in stored:
@@ -3855,6 +3861,7 @@ class MainApp(App):
                                               config.save_nc, 'On')
         self.bam_cor_value.text = option_text(BAM_COR_OPTIONS,
                                               config.BAM_cor, 'Off')
+        self.delay_sign_value.text = str(getattr(config, 'delay_sign', '+'))
         self.line_width_d_value.text = str(config.line_width_d)
         self.marker_size_d_value.text = str(config.marker_size_d)
         self.line_op_d_value.text = str(config.line_op_d)
