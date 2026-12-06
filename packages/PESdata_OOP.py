@@ -208,6 +208,13 @@ def biexponential_decay(x, tzero, sigma,
     return comp_1 + comp_2 + offset
 
 
+def delay_indices(coord, value):
+    values = np.asarray(coord.values, dtype=float)
+    nearest = values[np.nanargmin(np.abs(values - value))]
+    return np.asarray(coord['Delay index'].values[values == nearest],
+                      dtype=float)
+
+
 def zero_centered(vmin, vmax):
     limit = max(abs(vmin), abs(vmax))
     if limit == 0 or not np.isfinite(limit):
@@ -1329,9 +1336,7 @@ class create_batch_WESPE:
                 position = 0
                 if self.varied_y_step is True:
                     coord = self.Map_2D_plot.coords['Dim_y']
-                    position = coord.sel(Dim_y=position, method="nearest")
-                    position = coord.where(coord == position, drop=True)
-                    position = position['Delay index'].values
+                    position = delay_indices(coord, position).mean()
                 axs.axhline(y=position, color=config.color_t0_line,
                             linewidth=config.line_width_t0_line,
                             alpha=config.line_op_t0_line/100,
@@ -6000,15 +6005,11 @@ class plot_files:
                             if self.varied_y_step != 'ND':
                                 if self.varied_y_step is True:
                                     coord = self.Map_2D_plot.coords['Dim_y']
-                                    position = coord.sel(Dim_y=position, method="nearest")
-                                    limit_1 = coord.sel(Dim_y=limit_1, method="nearest")
-                                    limit_2 = coord.sel(Dim_y=limit_2, method="nearest")
-                                    position = coord.where(coord==position,drop=True)
-                                    limit_1 = coord.where(coord==limit_1,drop=True)
-                                    limit_2 = coord.where(coord==limit_2,drop=True)
-                                    position = position['Delay index'].values
-                                    limit_1 = limit_1['Delay index'].values
-                                    limit_2 = limit_2['Delay index'].values
+                                    index_1 = delay_indices(coord, limit_1)
+                                    index_2 = delay_indices(coord, limit_2)
+                                    position = delay_indices(coord, position).mean()
+                                    limit_1 = min(index_1.min(), index_2.min())
+                                    limit_2 = max(index_1.max(), index_2.max())
                             i.axhspan(limit_1, limit_2,
                                       facecolor=color_dict[counter],
                                       alpha=0.25)
