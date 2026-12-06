@@ -287,6 +287,90 @@ def update_font_sizes(*args):
             _font_sizes[widget] = (base, new)
 
 
+class HoverHint(Label):
+    def __init__(self, **kwargs):
+        super().__init__(font_name=config.kivy_font,
+                         font_size=config.kivy_font_size * 0.8,
+                         color=(0, 0, 0, 1),
+                         padding=(10, 6),
+                         size_hint=(None, None),
+                         **kwargs)
+        with self.canvas.before:
+            Color(0.2, 0.2, 0.2, 1)
+            self.frame = Rectangle()
+            Color(1, 1, 0.88, 1)
+            self.back = Rectangle()
+        self.bind(texture_size=self.on_texture_size, pos=self.redraw,
+                  size=self.redraw)
+        self.target = None
+        self.texts = {}
+        self.event = None
+        Window.bind(mouse_pos=self.on_mouse_pos,
+                    on_cursor_leave=lambda *args: self.reset())
+        Window.bind(on_touch_down=lambda *args: self.reset())
+
+    def on_texture_size(self, instance, size):
+        self.size = size
+        self.place()
+
+    def redraw(self, *args):
+        self.frame.pos = (self.x - 1, self.y - 1)
+        self.frame.size = (self.width + 2, self.height + 2)
+        self.back.pos = self.pos
+        self.back.size = self.size
+
+    def add(self, widget, text):
+        self.texts[widget] = text
+
+    def widget_at(self, pos):
+        layers = [child for child in Window.children if child is not self]
+        if not layers:
+            return None
+        top = layers[0]
+        for widget in self.texts:
+            if widget.get_root_window() is None or widget.disabled:
+                continue
+            root = widget
+            while root.parent is not None and root.parent is not Window:
+                root = root.parent
+            if root is top and widget.collide_point(*widget.to_widget(*pos)):
+                return widget
+        return None
+
+    def on_mouse_pos(self, window, pos):
+        widget = self.widget_at(pos)
+        if widget is self.target:
+            return
+        self.reset()
+        if widget is not None:
+            self.target = widget
+            self.event = Clock.schedule_once(self.show, 1)
+
+    def show(self, *args):
+        text = self.texts[self.target]
+        self.text = text() if callable(text) else text
+        if self.parent is None:
+            Window.add_widget(self)
+        self.place()
+
+    def place(self):
+        if self.target is None or self.parent is None:
+            return
+        x, y = self.target.to_window(self.target.x, self.target.y)
+        y = y - self.height - 4
+        if y < 0:
+            y = y + self.height + self.target.height + 8
+        self.pos = (max(0, min(x, Window.width - self.width)), y)
+
+    def reset(self):
+        if self.event is not None:
+            self.event.cancel()
+            self.event = None
+        self.target = None
+        if self.parent is not None:
+            self.parent.remove_widget(self)
+
+
 SAVE_NC_OPTIONS = {'off': 'Off', 'on': 'On', 'overwrite': 'Overwrite'}
 BAM_COR_OPTIONS = {'off': 'Off', 'bam': 'BAM', 'lam': 'LAM'}
 
@@ -1482,6 +1566,7 @@ class MainApp(App):
         self.needs_compute = False
         self.reset_save_text = lambda dt: None
         self.remember_fields()
+        self.add_hints()
         self.action_buttons = [self.upload_runs, settings_popup,
                                self.create_map, self.create_plot,
                                save_map, self.save_map_format,
@@ -1495,6 +1580,48 @@ class MainApp(App):
         print('***PESdata is running***')
 
         return self.window
+
+    def add_hints(self):
+        self.hint = HoverHint()
+        step_1 = {'DLD bins': 'Approximate number of DLD time bins, e.g. 1500',
+                  'Dim X step': 'Bin size along X, e.g. 0.05\n'
+                                '0.001 = one pixel or TOF unit'}
+        step_2 = {'Bunch selection': 'Bunch number, or first,last bunches '
+                                     'to sum\ne.g. 4 or 1,10',
+                  'Dim Y step': 'Bin size along Y, e.g. 0.1\n'
+                                '0.001 = one pixel or TOF unit'}
+        hints = {
+            self.directory_input: 'Folder with the run files\n'
+                                  'Click the folder icon to browse',
+            self.run_numbers_input: 'Run numbers separated by commas, '
+                                    'e.g. 37378,37379\n'
+                                    'Click the list icon to pick runs',
+            self.d3: 'Time zero as a delay stage value, e.g. 1328.2\n'
+                     'Used when T0 is ON',
+            self.e3: lambda: step_1.get(self.e2.text,
+                                        'Energy bin size in eV, e.g. 0.05'),
+            self.e6: lambda: step_2.get(self.e5.text,
+                                        'Delay bin size in ps, e.g. 0.1'),
+            self.e9: 'Bin size along Z, e.g. 0.1\n'
+                     '100 or more sets the number of slices instead',
+            self.f3: 'MacroBunch ID range in %, e.g. 0,80\n'
+                     'Used when MacroB is ON',
+            self.f6: 'key,min,max; separate filters with ;\n'
+                     'e.g. x,0.4,0.9;t,4.46,4.48\n'
+                     'Keys: x, y, t, d, b, mono, bam\n'
+                     'Used when Custom is ON',
+            self.hist_mode: 'Letters for X, Y (and Z for 3D), e.g. td or xyt\n'
+                            'x, y: pixels, t: TOF, d: delay, b: bunch ID',
+            self.i3: lambda: f'{self.i2.text.split(":")[0]} range: min,max, '
+                             'e.g. 200,206\nUsed when the switch is ON',
+            self.i6: lambda: f'{self.i5.text.split(":")[0]} range: min,max, '
+                             'e.g. -0.5,4\nUsed when the switch is ON',
+            self.l3: 'Slice positions separated by commas, e.g. -0.5,1\n'
+                     'Keywords: Main, SB,hv, cci, cc, ccp, cct',
+            self.l6: 'Slice widths separated by commas\n'
+                     'One value applies to all slices'}
+        for widget, text in hints.items():
+            self.hint.add(widget, text)
 
     def remember_fields(self):
         fields = {self.directory_input: 'file_dir',
