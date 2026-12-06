@@ -37,6 +37,7 @@ import threading
 from importlib.util import find_spec
 from time import monotonic
 import json
+from functools import partial
 import numpy as np
 from IPython import get_ipython
 import calendar
@@ -299,6 +300,33 @@ def option_text(options, value, default):
 
 def option_value(options, text):
     return {v: k for k, v in options.items()}[text]
+
+
+FIELD_DEFAULTS = {'energy_step': '0.05',
+                  'time_step': '0.1',
+                  'dim_x_step': '0.05',
+                  'dim_y_step': '0.1',
+                  'dld_bins': '1500',
+                  'bunch_selection': '4',
+                  'dim_z_step': '0.1',
+                  'macrobunch_range': '0,80',
+                  'custom_filter': 'b,0,400',
+                  'hist_dims': 'td'}
+STEP_KEYS = {'ALS': ('dld_bins', 'bunch_selection'),
+             'MM': ('dim_x_step', 'dim_y_step')}
+
+
+def read_config():
+    with open('packages/config.json', 'r') as json_file:
+        return json.load(json_file)
+
+
+def step_keys(file_type):
+    return STEP_KEYS.get(file_type, ('energy_step', 'time_step'))
+
+
+def field_text(key):
+    return str(read_config().get(key, FIELD_DEFAULTS[key]))
 
 
 def fit_text(widget):
@@ -676,7 +704,7 @@ class MainApp(App):
                         halign='center'
                         )
         # Z step input
-        self.e9 = TextInput(text='0.1',
+        self.e9 = TextInput(text=field_text('dim_z_step'),
                             multiline=False,
                             pos_hint={"center_x": 0.5, "center_y": 0.5},
                             size_hint=(0.15, 0.7),
@@ -733,7 +761,7 @@ class MainApp(App):
                                )
         self.f2.bind(on_press=self.callback_f2)
         # MacroB input
-        self.f3 = TextInput(text='0,80',
+        self.f3 = TextInput(text=field_text('macrobunch_range'),
                             multiline=False,
                             pos_hint={"center_x": 0.5, "center_y": 0.5},
                             size_hint=(0.15, 0.7),
@@ -758,7 +786,7 @@ class MainApp(App):
                                )
         self.f5.bind(on_press=self.callback_f5)
         # MicroB input
-        self.f6 = TextInput(text='b,0,400',
+        self.f6 = TextInput(text=field_text('custom_filter'),
                             multiline=False,
                             pos_hint={"center_x": 0.5, "center_y": 0.5},
                             size_hint=(0.15, 0.7),
@@ -820,7 +848,7 @@ class MainApp(App):
                                                 "center_y": 0.5}
                                       )
 
-        self.hist_mode = TextInput(text='td',
+        self.hist_mode = TextInput(text=field_text('hist_dims'),
                                    multiline=False,
                                    pos_hint={"center_x": 0.5,
                                              "center_y": 0.5165},
@@ -1343,10 +1371,10 @@ class MainApp(App):
         if config.file_type == 'WESPE':
             self.e1.text = "Binning"
             self.e2.text = 'Energy step'
-            self.e3.text = '0.05'
+            self.e3.text = field_text('energy_step')
             self.e4.text = 'eV'
             self.e5.text = 'Time step'
-            self.e6.text = '0.1'
+            self.e6.text = field_text('time_step')
             self.e7.text = 'ps'
 
             self.i1.text = "Delay/Energy ROI"
@@ -1365,10 +1393,10 @@ class MainApp(App):
         elif config.file_type == 'ALS':
             self.e1.text = "Processor arguments"
             self.e2.text = 'DLD bins'
-            self.e3.text = '1500'
+            self.e3.text = field_text('dld_bins')
             self.e4.text = 'u.'
             self.e5.text = 'Bunch selection'
-            self.e6.text = '4'
+            self.e6.text = field_text('bunch_selection')
             self.e7.text = 'u.'
 
             self.i1.text = "Delay/Energy ROI"
@@ -1387,10 +1415,10 @@ class MainApp(App):
         elif config.file_type == 'MM':
             self.e1.text = "Binning"
             self.e2.text = 'Dim X step'
-            self.e3.text = '0.05'
+            self.e3.text = field_text('dim_x_step')
             self.e4.text = 'a.u.'
             self.e5.text = 'Dim Y step'
-            self.e6.text = '0.1'
+            self.e6.text = field_text('dim_y_step')
             self.e7.text = 'a.u.'
 
             self.i1.text = "Dim X/Dim Y ROI"
@@ -1409,10 +1437,10 @@ class MainApp(App):
         else:
             self.e1.text = "Binning"
             self.e2.text = 'Energy step'
-            self.e3.text = '0.05'
+            self.e3.text = field_text('energy_step')
             self.e4.text = 'eV'
             self.e5.text = 'Time step'
-            self.e6.text = '0.1'
+            self.e6.text = field_text('time_step')
             self.e7.text = 'ps'
 
             self.i1.text = "Dim X/Dim Y ROI"
@@ -1453,6 +1481,7 @@ class MainApp(App):
         self.job = None
         self.needs_compute = False
         self.reset_save_text = lambda dt: None
+        self.remember_fields()
         self.action_buttons = [self.upload_runs, settings_popup,
                                self.create_map, self.create_plot,
                                save_map, self.save_map_format,
@@ -1466,6 +1495,35 @@ class MainApp(App):
         print('***PESdata is running***')
 
         return self.window
+
+    def remember_fields(self):
+        fields = {self.directory_input: 'file_dir',
+                  self.run_numbers_input: 'run_numbers',
+                  self.d3: 't_zero',
+                  self.e3: 0,
+                  self.e6: 1,
+                  self.e9: 'dim_z_step',
+                  self.f3: 'macrobunch_range',
+                  self.f6: 'custom_filter',
+                  self.hist_mode: 'hist_dims',
+                  self.i3: 'en_ROI',
+                  self.i6: 't_ROI',
+                  self.l3: 'cut_pos',
+                  self.l6: 'cut_width'}
+        for field, key in fields.items():
+            field.bind(text=partial(self.store_field, key))
+
+    def store_field(self, key, field, text):
+        stored = read_config()
+        if isinstance(key, int):
+            key = step_keys(stored.get('file_type'))[key]
+        if stored.get(key) == text:
+            return
+        stored[key] = text
+        with open('packages/config.json', 'w') as json_file:
+            json.dump(stored, json_file)
+        if isinstance(getattr(self, 'config', None), dict):
+            self.config[key] = text
 
     def on_stop(self):
         Window.unbind(size=update_font_sizes, children=update_font_sizes)
@@ -1857,10 +1915,10 @@ class MainApp(App):
                         from packages.PESdata_OOP import create_batch_ALS as create_batch
                         self.e1.text = "Processor arguments"
                         self.e2.text = 'DLD bins'
-                        self.e3.text = '1500'
+                        self.e3.text = field_text('dld_bins')
                         self.e4.text = 'u.'
                         self.e5.text = 'Bunch selection'
-                        self.e6.text = '4'
+                        self.e6.text = field_text('bunch_selection')
                         self.e7.text = 'u.'
 
                         self.i1.text = "Delay/Energy ROI"
@@ -1923,10 +1981,10 @@ class MainApp(App):
                         from packages.PESdata_OOP import create_batch_MM as create_batch
                         self.e1.text = "Binning"
                         self.e2.text = 'Dim X step'
-                        self.e3.text = '0.05'
+                        self.e3.text = field_text('dim_x_step')
                         self.e4.text = 'a.u.'
                         self.e5.text = 'Dim Y step'
-                        self.e6.text = '0.1'
+                        self.e6.text = field_text('dim_y_step')
                         self.e7.text = 'a.u.'
 
                         self.i1.text = "Dim X/Dim Y ROI"
@@ -1990,10 +2048,10 @@ class MainApp(App):
                         from packages.PESdata_OOP import create_batch_WESPE as create_batch
                         self.e1.text = "Binning"
                         self.e2.text = 'Energy step'
-                        self.e3.text = '0.05'
+                        self.e3.text = field_text('energy_step')
                         self.e4.text = 'eV'
                         self.e5.text = 'Time step'
-                        self.e6.text = '0.1'
+                        self.e6.text = field_text('time_step')
                         self.e7.text = 'ps'
 
                         self.i1.text = "Delay/Energy ROI"
@@ -3388,6 +3446,10 @@ class MainApp(App):
                                               self.save_nc_value.text)
         self.config['BAM_cor'] = option_value(BAM_COR_OPTIONS,
                                               self.bam_cor_value.text)
+        stored = read_config()
+        for key in FIELD_DEFAULTS:
+            if key in stored:
+                self.config[key] = stored[key]
         self.config['line_width_d'] = float(self.line_width_d_value.text)
         self.config['marker_size_d'] = float(self.marker_size_d_value.text)
         self.config['line_op_d'] = float(self.line_op_d_value.text)
