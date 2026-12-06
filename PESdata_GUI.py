@@ -54,6 +54,7 @@ os.chdir(dir_path)
 from packages.PESdata_OOP import map_cut
 from packages.PESdata_OOP import plot_files
 from packages.PESdata_OOP import slice_dragger
+from packages import updater
 
 # Loading configs from json file.
 try:
@@ -1568,6 +1569,7 @@ class MainApp(App):
         self.reset_save_text = lambda dt: None
         self.remember_fields()
         self.add_hints()
+        Clock.schedule_once(self.check_for_update, 3)
         self.action_buttons = [self.upload_runs, settings_popup,
                                self.create_map, self.create_plot,
                                save_map, self.save_map_format,
@@ -1581,6 +1583,153 @@ class MainApp(App):
         print('***PESdata is running***')
 
         return self.window
+
+    def check_for_update(self, *args):
+        app_dir = os.path.dirname(os.path.abspath(__file__))
+
+        def worker():
+            try:
+                info = updater.check(app_dir)
+            except Exception:
+                return
+            if info is not None:
+                Clock.schedule_once(lambda dt: self.show_update(info, app_dir))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def callback_update_app(self, instance):
+        if instance.text != 'Update app':
+            return
+        app_dir = os.path.dirname(os.path.abspath(__file__))
+        normal = instance.background_normal
+        instance.background_normal = instance.background_down
+        instance.text = 'Checking...'
+
+        def finish(info, text):
+            instance.background_normal = normal
+            if info is not None:
+                instance.text = 'Update app'
+                self.show_update(info, app_dir)
+                return
+            instance.text = text
+            Clock.schedule_once(
+                lambda dt: setattr(instance, 'text', 'Update app'), 2)
+
+        def worker():
+            if os.path.isdir(os.path.join(app_dir, '.git')):
+                info, text = None, 'Use git pull'
+            else:
+                try:
+                    info = updater.check(app_dir)
+                    text = 'Up to date'
+                except Exception:
+                    info, text = None, 'No connection'
+            Clock.schedule_once(lambda dt: finish(info, text))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def show_update(self, info, app_dir):
+        def label(text, height=1, color=config.kivy_color_white,
+                  size=config.kivy_font_size):
+            widget = Label(text=text, markup=True, font_name=config.kivy_font,
+                           font_size=size, color=color, halign='left',
+                           valign='middle', size_hint=(1, height))
+            widget.bind(size=lambda w, value: setattr(w, 'text_size', value))
+            return widget
+
+        def button(text):
+            return Button(text=text, bold=True,
+                          background_color=config.kivy_color_button,
+                          font_name=config.kivy_font,
+                          font_size=config.kivy_font_size_title,
+                          color=config.kivy_color_white, size_hint=(0.5, 1))
+
+        grey = (0.7, 0.7, 0.7, 1)
+        latest = info['latest']
+        date = '.'.join(reversed(latest['date'].split('-')))
+        content = BoxLayout(orientation='vertical', padding=20, spacing=12)
+        content.add_widget(label('A new version of PESdata is available '
+                                 'on GitHub.', 1.2,
+                                 size=config.kivy_font_size_title))
+        content.add_widget(label(f"[b]Latest change[/b]  ({date}, "
+                                 f"{latest['author']})", 0.8,
+                                 color=config.kivy_color_title))
+        content.add_widget(label(latest['message'], 0.8))
+        if info['ahead'] and info['ahead'] > 1:
+            content.add_widget(label(f"{info['ahead']} new commits since "
+                                     "your version", 0.8, grey))
+        missing = sum(info['missing'], [])
+        if missing:
+            content.add_widget(label('New packages will be installed: '
+                                     + ', '.join(missing)
+                                     + ' (this can take a few minutes)',
+                                     0.8, grey))
+        if info['modified']:
+            content.add_widget(label('You changed '
+                                     + ' and '.join(info['modified'])
+                                     + ' since the last update.',
+                                     0.8, (1, 0.7, 0.3, 1)))
+        content.add_widget(label('Your settings and data are not changed. '
+                                 'The old files are kept in the backup '
+                                 'folder.', 1, grey))
+        status = label('', 0.8, grey)
+        content.add_widget(status)
+        row = BoxLayout(size_hint=(1, 1.1), spacing=12)
+        update = button('Update')
+        later = button('Later')
+        row.add_widget(update)
+        row.add_widget(later)
+        content.add_widget(row)
+        popup = Popup(title='Update available', content=content,
+                      title_font=config.kivy_font,
+                      title_size=config.kivy_font_size_title,
+                      size_hint=(0.6, 0.6), auto_dismiss=False)
+        later.bind(on_press=popup.dismiss)
+
+        def finish(backup, error):
+            content.clear_widgets()
+            if error is None:
+                popup.title = 'Update finished'
+                content.add_widget(label('PESdata was updated.', 1,
+                                         size=config.kivy_font_size_title))
+                content.add_widget(label('Please close PESdata and start it '
+                                         'again to use the new version.'))
+                content.add_widget(label('Old files: '
+                                         + os.path.relpath(backup, app_dir),
+                                         1, grey))
+            else:
+                popup.title = 'Update failed'
+                content.add_widget(label('The update did not finish:', 1,
+                                         size=config.kivy_font_size_title))
+                content.add_widget(label(str(error)))
+                content.add_widget(label('Your PESdata files were not '
+                                         'replaced.', 1, grey))
+            close = button('OK')
+            close.size_hint = (1, 1)
+            close.bind(on_press=popup.dismiss)
+            content.add_widget(close)
+
+        def start(instance):
+            update.background_normal = update.background_down
+            update.text = 'Updating...'
+            update.unbind(on_press=start)
+            later.disabled = True
+
+            def progress(text):
+                Clock.schedule_once(lambda dt: setattr(status, 'text', text))
+
+            def worker():
+                try:
+                    backup = updater.apply_update(app_dir, info, progress)
+                    error = None
+                except Exception as err:
+                    backup, error = None, err
+                Clock.schedule_once(lambda dt: finish(backup, error))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        update.bind(on_press=start)
+        popup.open()
 
     def add_hints(self):
         self.hint = HoverHint()
@@ -3533,7 +3682,7 @@ class MainApp(App):
                           font_name=config.kivy_font,
                           font_size=config.kivy_font_size_title,
                           color=config.kivy_color_white,
-                          size_hint=(0.5, 1),
+                          size_hint=(0.35, 1),
                           pos_hint={"center_x": 0.5, "center_y": 0.5}
                           )
 
@@ -3559,12 +3708,25 @@ class MainApp(App):
                               pos_hint={"center_x": 0.5, "center_y": 0.5}
                               )
 
+        update_app = Button(
+                            text="Update app",
+                            bold=True,
+                            background_color=config.kivy_color_button,
+                            font_name=config.kivy_font,
+                            font_size=config.kivy_font_size_title,
+                            color=config.kivy_color_white,
+                            size_hint=(0.15, 1),
+                            pos_hint={"center_x": 0.5, "center_y": 0.5}
+                            )
+
+        update_app.bind(on_press=self.callback_update_app)
         load_settings.bind(on_press=self.callback_load_settings)
         save_settings.bind(on_press=self.callback_save_settings)
 
         bottom.add_widget(close_button)
         bottom.add_widget(save_settings)
         bottom.add_widget(load_settings)
+        bottom.add_widget(update_app)
 
         # Settings_window.add_widget(Settings_title)
 

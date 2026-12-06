@@ -4,7 +4,8 @@ Run by the quick-install scripts with the PESdata environment active:
     python check_install.py <main PESdata folder>
 
 Loads every package PESdata uses, prints its version, tries to load the
-PESdata code itself and reports whether Julia-enabled mode is available.
+PESdata code itself, reports whether Julia-enabled mode is available and
+stores the installed GitHub version for automatic updates.
 Exit code 1 if anything PESdata needs is missing.
 """
 import importlib
@@ -109,6 +110,21 @@ def main():
         print("    Julia is not set up: PESdata will run in All-Python mode, with all")
         print("    features. (Optional: Julia speeds up processing of large datasets;")
         print("     see 'Setting up Julia-enabled mode' in the README.)")
+
+    print()
+    print("    PESdata version:", flush=True)
+    try:
+        sys.path.insert(0, os.path.join(app_dir, "packages"))
+        import updater
+        found = updater.record_installed(app_dir)
+        if found is None:
+            print("    The PESdata files differ from the recent GitHub versions;")
+            print("    PESdata will offer the latest version at its first start.")
+        else:
+            print(f"    GitHub commit {found[0][:7]} (stored for automatic updates)")
+    except Exception as e:
+        print(f"    Not checked ({type(e).__name__}): PESdata checks for updates")
+        print("    when it starts.")
 
     print()
     if required_ok:
