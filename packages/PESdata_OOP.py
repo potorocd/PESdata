@@ -18,7 +18,7 @@ import json
 import calendar
 import re
 from types import SimpleNamespace
-from time import gmtime
+from time import gmtime, monotonic
 from datetime import datetime, timedelta
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 from matplotlib.ticker import MultipleLocator
@@ -5002,7 +5002,7 @@ class map_cut:
     '''
 
     def __init__(self, obj, positions, deltas,
-                 axis='Dim_y', approach='mean'):
+                 axis='Dim_y', approach='mean', slopes=None):
         '''
         Initialization of the object when the creation of
         the slices is performed
@@ -5052,12 +5052,21 @@ class map_cut:
             self.arb_u = False
         self.positions = []
         self.deltas = []
+        self.slopes = []
         self.cuts = []
         self.map_show = []
         self.fit = False
+        along = 'Dim_x' if axis == 'Dim_y' else 'Dim_y'
+        along = obj.Map_2D_plot.coords[along].values
+        self.pivot = (np.nanmin(along) + np.nanmax(along))/2
         for counter, position in enumerate(positions):
             self.positions.append(position)
             self.deltas.append(deltas[counter])
+            try:
+                slope = float(slopes[counter])
+            except (TypeError, IndexError):
+                slope = 0.0
+            self.slopes.append(slope)
             limit_1 = position - deltas[counter]/2
             limit_2 = position + deltas[counter]/2
             limits = [limit_1, limit_2]
@@ -5080,6 +5089,9 @@ class map_cut:
                     cut = cut.sum('Dim_x')
                 else:
                     cut = cut.mean('Dim_x')
+            if slope != 0:
+                cut = xr.DataArray(self.tilted_cut(position, deltas[counter],
+                                                   slope, approach))
             if cut.isnull().values.all():
                 dummy = np.zeros(self.coords.shape)
                 self.cuts.append(dummy)
@@ -5087,6 +5099,32 @@ class map_cut:
             else:
                 self.cuts.append(cut.values)
                 self.map_show.append(True)
+
+    def tilted_cut(self, position, delta, slope, approach='mean'):
+        Map = self.Map_2D_plot.transpose('Dim_y', 'Dim_x')
+        data = np.asarray(Map.values, dtype=float)
+        if self.axis == 'Dim_y':
+            band = Map.coords['Dim_y'].values
+            along = Map.coords['Dim_x'].values
+        else:
+            band = Map.coords['Dim_x'].values
+            along = Map.coords['Dim_y'].values
+            data = data.T
+        center = position + slope*(along - self.pivot)
+        mask = np.abs(band[:, None] - center[None, :]) <= delta/2
+        mask &= np.isfinite(data)
+        total = np.where(mask, data, 0).sum(axis=0)
+        count = mask.sum(axis=0)
+        with np.errstate(invalid='ignore', divide='ignore'):
+            if approach == 'sum':
+                cut = np.where(count > 0, total, np.nan)
+            else:
+                cut = total/count
+        return cut
+
+    def band_center(self, counter, along):
+        return (self.positions[counter]
+                + self.slopes[counter]*(np.asarray(along) - self.pivot))
 
     def correlate_i(self, step=None, c_f=0.1):
         data = self.Map_2D_plot.values
@@ -5741,6 +5779,9 @@ class map_cut:
             for i, cut in enumerate(self.cuts):
                 label = f'{var_n}$_{i+1}$ = {self.positions[i]} {self.units}, '
                 label = label + f'd{var_n}$_{i+1}$ = {self.deltas[i]} {self.units}'
+                slopes = getattr(self, 'slopes', [])
+                if i < len(slopes) and slopes[i] != 0:
+                    label = label + f', k$_{i+1}$ = {slopes[i]:.3g} {self.units}/{self.units_r}'
                 axs.plot(self.coords, cut, config.line_type_d,
                          color=color_dict[i],
                          label=label,
@@ -5907,9 +5948,19 @@ class map_cut:
             if self.axis == 'Dim_x':
                 text_file.write(f'Cut positions: {positions_str} {x_units}\n')
                 text_file.write(f'Cut widths: {deltas_str} {x_units}\n')
+                slope_units = f'{x_units}/{y_units}'
+                pivot_units = y_units
             else:
                 text_file.write(f'Cut positions: {positions_str} {y_units}\n')
                 text_file.write(f'Cut widths: {deltas_str} {y_units}\n')
+                slope_units = f'{y_units}/{x_units}'
+                pivot_units = x_units
+            slopes = getattr(self, 'slopes', [])
+            if any(slopes):
+                slopes_str = ', '.join(f'{i:g}' for i in slopes)
+                text_file.write(f'Cut slopes: {slopes_str} {slope_units}\n')
+                text_file.write(f'Cut positions are taken at: '
+                                f'{self.pivot:g} {pivot_units}\n')
             text_file.write('Delay-energy map parameters:\n')
             text_file.write(f'Dim_x step: {self.x_step} {x_units}\n')
             text_file.write(f'Dim_y step: {self.y_step} {y_units}\n')
@@ -6022,20 +6073,28 @@ class plot_files:
         Method which highlights regions on delay-energy map related to
         slices of map_cut objects.
         '''
+        if not hasattr(self, 'span_artists'):
+            self.span_artists = []
         for i in self.fig.axes:
             if i.yaxis.get_label()._text.split(' ')[0] != 'Intensity':
                 for counter, position in enumerate(cut_obj.positions):
-                    if cut_obj.map_show[counter]:
+                    slopes = getattr(cut_obj, 'slopes', [])
+                    if (cut_obj.map_show[counter] and counter < len(slopes)
+                            and slopes[counter] != 0):
+                        self.tilted_span(i, cut_obj, counter)
+                    elif cut_obj.map_show[counter]:
                         limit_1 = position - cut_obj.deltas[counter]/2
                         limit_2 = position + cut_obj.deltas[counter]/2
                         if cut_obj.axis == 'Dim_x':
-                            i.axvspan(limit_1, limit_2,
-                                      facecolor=color_dict[counter],
-                                      alpha=0.25)
+                            self.span_artists.append(
+                                i.axvspan(limit_1, limit_2,
+                                          facecolor=color_dict[counter],
+                                          alpha=0.25))
                             for j in [position, limit_1, limit_2]:
-                                i.axvline(x=j, color=color_dict[counter],
-                                          linewidth=2, zorder=10, alpha=0.4,
-                                          linestyle='--')
+                                self.span_artists.append(
+                                    i.axvline(x=j, color=color_dict[counter],
+                                              linewidth=2, zorder=10,
+                                              alpha=0.4, linestyle='--'))
                         else:
                             if self.varied_y_step != 'ND':
                                 if self.varied_y_step is True:
@@ -6045,13 +6104,62 @@ class plot_files:
                                     position = delay_indices(coord, position).mean()
                                     limit_1 = min(index_1.min(), index_2.min())
                                     limit_2 = max(index_1.max(), index_2.max())
-                            i.axhspan(limit_1, limit_2,
-                                      facecolor=color_dict[counter],
-                                      alpha=0.25)
+                            self.span_artists.append(
+                                i.axhspan(limit_1, limit_2,
+                                          facecolor=color_dict[counter],
+                                          alpha=0.25))
                             for j in [position, limit_1, limit_2]:
-                                i.axhline(y=j, color=color_dict[counter],
-                                          linewidth=2, zorder=10, alpha=0.4,
-                                          linestyle='--')
+                                self.span_artists.append(
+                                    i.axhline(y=j, color=color_dict[counter],
+                                              linewidth=2, zorder=10,
+                                              alpha=0.4, linestyle='--'))
+
+    def tilted_span(self, ax, cut_obj, counter):
+        xlim, ylim = ax.get_xlim(), ax.get_ylim()
+        Map = cut_obj.Map_2D_plot
+        along = 'Dim_x' if cut_obj.axis == 'Dim_y' else 'Dim_y'
+        along = np.asarray(Map.coords[along].values, dtype=float)
+        center = cut_obj.band_center(counter, along)
+        half = cut_obj.deltas[counter]/2
+        lines = [center, center - half, center + half]
+        varied = getattr(cut_obj, 'varied_y_step', None) is True
+        if varied:
+            coord = np.asarray(Map.coords['Dim_y'].values, dtype=float)
+            index = np.asarray(Map.coords['Delay index'].values, dtype=float)
+            order = np.argsort(coord)
+        color = color_dict[counter]
+        if cut_obj.axis == 'Dim_y':
+            if varied:
+                lines = [np.interp(j, coord[order], index[order])
+                         for j in lines]
+            order_x = np.argsort(along)
+            x = along[order_x]
+            lines = [j[order_x] for j in lines]
+            self.span_artists.append(ax.fill_between(x, lines[1], lines[2],
+                                                     color=color, alpha=0.25))
+            for j in lines:
+                self.span_artists += ax.plot(x, j, color=color, linewidth=2,
+                                             zorder=10, alpha=0.4,
+                                             linestyle='--')
+        else:
+            y = index if varied else along
+            order_y = np.argsort(y)
+            y = y[order_y]
+            lines = [j[order_y] for j in lines]
+            self.span_artists.append(ax.fill_betweenx(y, lines[1], lines[2],
+                                                      color=color,
+                                                      alpha=0.25))
+            for j in lines:
+                self.span_artists += ax.plot(j, y, color=color, linewidth=2,
+                                             zorder=10, alpha=0.4,
+                                             linestyle='--')
+        ax.set_xlim(xlim)
+        ax.set_ylim(ylim)
+
+    def clear_spans(self):
+        for artist in getattr(self, 'span_artists', []):
+            artist.remove()
+        self.span_artists = []
 
     def legend_plot(self):
         '''
@@ -6107,6 +6215,121 @@ class plot_files:
                 if i.xaxis.get_label()._text != '':
                     i.set_xlim(min(lim_list), max(lim_list))
 
+
+class slice_dragger:
+    '''
+    Lets the user drag slice regions on the map of a slice plot.
+    The slices are recomputed while dragging.
+    '''
+
+    def __init__(self, plot, cut_obj, make_cut, on_release, legend=False):
+        self.plot = plot
+        self.cut = cut_obj
+        self.make_cut = make_cut
+        self.on_release = on_release
+        self.legend = legend
+        self.map_ax = plot.axs[0]
+        self.cut_ax = plot.axs[1]
+        self.index = None
+        self.rotate = False
+        self.last = 0
+        self.target = None
+        step = abs(self.cut.y_step if self.cut.axis == 'Dim_y'
+                   else self.cut.x_step)
+        if step > 0 and np.isfinite(step):
+            self.decimals = max(0, 1 - int(np.floor(np.log10(step))))
+        else:
+            self.decimals = 3
+        canvas = plot.fig.canvas
+        canvas.mpl_connect('button_press_event', self.press)
+        canvas.mpl_connect('motion_notify_event', self.motion)
+        canvas.mpl_connect('button_release_event', self.release)
+        plot.fig.slice_dragger = self
+
+    def to_value(self, display):
+        if getattr(self.cut, 'varied_y_step', None) is True:
+            coord = self.cut.Map_2D_plot.coords['Dim_y']
+            index = coord['Delay index'].values
+            return float(np.interp(display, index, coord.values))
+        return display
+
+    def value(self, event):
+        if event.inaxes is not self.map_ax or event.xdata is None:
+            return None
+        if self.cut.axis == 'Dim_y':
+            return self.to_value(event.ydata), event.xdata
+        return event.xdata, self.to_value(event.ydata)
+
+    def press(self, event):
+        toolbar = self.plot.fig.canvas.toolbar
+        if toolbar is not None and getattr(toolbar.mode, 'value', toolbar.mode):
+            return
+        point = self.value(event)
+        if event.button not in (1, 3) or point is None:
+            return
+        band, along = point
+        best = None
+        for counter in range(len(self.cut.positions)):
+            distance = abs(band - self.cut.band_center(counter, along))
+            if (self.cut.map_show[counter]
+                    and distance <= self.cut.deltas[counter]/2
+                    and (best is None or distance < best[1])):
+                best = (counter, distance)
+        if best is not None:
+            self.index = best[0]
+            self.rotate = event.button == 3
+            self.offset = band - self.cut.band_center(self.index, along)
+
+    def motion(self, event):
+        if self.index is None:
+            return
+        point = self.value(event)
+        if point is None:
+            return
+        self.target = point
+        if monotonic() - self.last > 0.05:
+            self.move()
+
+    def release(self, event):
+        if self.index is None:
+            return
+        point = self.value(event)
+        if point is not None:
+            self.target = point
+        self.move()
+        self.index = None
+        self.on_release(self.cut)
+
+    def move(self):
+        if self.target is None:
+            return
+        band, along = self.target
+        self.target = None
+        positions = list(self.cut.positions)
+        slopes = list(self.cut.slopes)
+        k = self.index
+        if self.rotate:
+            coords = np.asarray(self.cut.coords, dtype=float)
+            span = np.nanmax(coords) - np.nanmin(coords)
+            if abs(along - self.cut.pivot) < 0.02*span:
+                return
+            slope = (band - positions[k])/(along - self.cut.pivot)
+            slopes[k] = float(f'{slope:.4g}')
+        else:
+            new = band - self.offset - slopes[k]*(along - self.cut.pivot)
+            positions[k] = round(float(new), self.decimals)
+        if positions == list(self.cut.positions) and slopes == list(self.cut.slopes):
+            return
+        cut = self.make_cut(positions, list(self.cut.deltas), slopes)
+        self.plot.clear_spans()
+        self.cut_ax.cla()
+        cut.axs_plot(self.cut_ax)
+        self.plot.span_plot(cut)
+        if self.legend:
+            self.plot.legend_plot()
+        self.cut = cut
+        self.plot.fig.canvas.draw_idle()
+        self.last = monotonic()
 
 if __name__ == "__main__":
     # Loading configs from json file.

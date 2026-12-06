@@ -53,6 +53,7 @@ dir_path = os.path.dirname(os.path.realpath(__file__))
 os.chdir(dir_path)
 from packages.PESdata_OOP import map_cut
 from packages.PESdata_OOP import plot_files
+from packages.PESdata_OOP import slice_dragger
 
 # Loading configs from json file.
 try:
@@ -1617,7 +1618,9 @@ class MainApp(App):
             self.i6: lambda: f'{self.i5.text.split(":")[0]} range: min,max, '
                              'e.g. -0.5,4\nUsed when the switch is ON',
             self.l3: 'Slice positions separated by commas, e.g. -0.5,1\n'
-                     'Keywords: Main, SB,hv, cci, cc, ccp, cct',
+                     'Keywords: Main, SB,hv, cci, cc, ccp, cct\n'
+                     'With Add map: drag a slice on the map to move it,\n'
+                     'right-drag to tilt it',
             self.l6: 'Slice widths separated by commas\n'
                      'One value applies to all slices'}
         for widget, text in hints.items():
@@ -2583,6 +2586,28 @@ class MainApp(App):
     def callback_4_0(self, instance):
         self.create_cut_plot.text = 'Loading...'
 
+    def slice_options(self):
+        buttons = {'norm_01': self.m2, 'norm_11': self.m3,
+                   'savgol_smooth': self.m4, 'derivative': self.m5,
+                   'align_cuts': self.k7, 'dif_plot': self.k3,
+                   'waterfall': self.k4}
+        return [name for name, button in buttons.items()
+                if button.state == 'down']
+
+    def build_cut(self, batch, positions, deltas, axis, options,
+                  correlate=None, slopes=None):
+        cut = map_cut(batch, positions, deltas, axis, slopes=slopes)
+        if correlate is not None:
+            correlate(cut)
+        for name in options:
+            getattr(cut, name)()
+        return cut
+
+    def slices_moved(self, cut):
+        self.cut = cut
+        text = ','.join(f'{position:g}' for position in cut.positions)
+        Clock.schedule_once(lambda dt: setattr(self.l3, 'text', text))
+
     def callback_4(self, instance):
         if self.histogram_outdated(self.create_cut_plot, "Make slices"):
             return
@@ -2670,37 +2695,33 @@ class MainApp(App):
             except ValueError:
                 deltas = []
 
-            self.cut = map_cut(self.batch, positions, deltas, axis)
-            # correlation part 2
+            correlate = None
             if cc_trigger is True:
                 if cc_total_trigger is True:
-                    self.cut.correlate_total(b_sel=b_sel)
+                    def correlate(cut):
+                        cut.correlate_total(b_sel=b_sel)
+                elif b_sel == 'cci':
+                    def correlate(cut):
+                        cut.correlate_i()
                 else:
-                    if b_sel == 'cci':
-                        self.cut.correlate_i()
-                    else:
-                        self.cut.correlate_b(b_sel=b_sel)
-            if self.m2.state == 'down':
-                self.cut.norm_01()
-            if self.m3.state == 'down':
-                self.cut.norm_11()
-            if self.m4.state == 'down':
-                self.cut.savgol_smooth()
-            if self.m5.state == 'down':
-                self.cut.derivative()
-            if self.k7.state == 'down':
-                self.cut.align_cuts()
-
-            if self.k3.state == 'down':
-                self.cut.dif_plot()
-            if self.k4.state == 'down':
-                self.cut.waterfall()
+                    def correlate(cut):
+                        cut.correlate_b(b_sel=b_sel)
+            batch = self.batch
+            options = self.slice_options()
+            self.cut = self.build_cut(batch, positions, deltas, axis, options,
+                                      correlate)
 
             if add_map is True and cc_trigger is False:
                 plot = plot_files([self.batch, self.cut], dpi=self.dpi,
                                   fig_width=self.fig_width,
                                   fig_height=self.fig_height)
                 plot.span_plot(self.cut)
+                if self.create_cut_plot_mode.state != 'down':
+                    slice_dragger(plot, self.cut,
+                                  lambda p, d, k: self.build_cut(
+                                      batch, p, d, axis, options, slopes=k),
+                                  self.slices_moved,
+                                  legend=self.k6.state == 'down')
             else:
                 plot = plot_files(self.cut, dpi=self.dpi,
                                   fig_width=self.fig_width,
