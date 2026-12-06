@@ -208,6 +208,19 @@ def biexponential_decay(x, tzero, sigma,
     return comp_1 + comp_2 + offset
 
 
+def z_profile(divider, z, counts):
+    ax = divider.append_axes("right", size="12%", pad="2%")
+    counts = np.asarray(counts, dtype=float)
+    ax.plot(counts, z, color='black', linewidth=1)
+    ax.set_ylim(np.min(z), np.max(z))
+    if np.nanmin(counts) >= 0:
+        ax.set_xlim(left=0)
+    ax.set_xticks([])
+    ax.set_yticks([])
+    ax.set_title('Σ')
+    return ax
+
+
 def delay_indices(coord, value):
     values = np.asarray(coord.values, dtype=float)
     nearest = values[np.nanargmin(np.abs(values - value))]
@@ -1160,8 +1173,24 @@ class create_batch_WESPE:
                                                                 'size': '20'
                                                                }
                                                   )
+
+                    z_axis = z_profile(divider, self.image_data_z, I_curve)
+                    z_bands = []
+
+                    def draw_bands():
+                        for band in z_bands:
+                            band.remove()
+                        z_bands.clear()
+                        for pos, color in ((self.t_slider_1.val, 'tab:blue'),
+                                           (self.t_slider_2.val, 'tab:red')):
+                            z_bands.append(z_axis.axhspan(pos[0], pos[1],
+                                                          color=color,
+                                                          alpha=0.3))
+
+                    draw_bands()
     
                     def update(val):
+                        draw_bands()
                         pos_1 = self.t_slider_1.val
                         pos_2 = self.t_slider_2.val
                         selection_1 = np.where((self.image_data_z>=pos_1[0]) & (self.image_data_z<=pos_1[1]))[0]
@@ -1250,9 +1279,14 @@ class create_batch_WESPE:
                                                          'size': '20'
                                                         }
                                            )
+
+                    z_axis = z_profile(divider, self.image_data_z, I_curve)
+                    z_marker = z_axis.axhline(valinit, color='red',
+                                              linewidth=1.5)
     
                     def update(val):
                         pos = self.t_slider.val
+                        z_marker.set_ydata([pos, pos])
                         self.Map_2D_plot = self.Map_3D[:,:,np.where(self.image_data_z==pos)[0][0]]
                         image_data = self.Map_2D_plot.values
                         vmin = np.min(image_data)
@@ -1272,8 +1306,9 @@ class create_batch_WESPE:
                             self.map_z_tick = 1
     
                         if TwoSlopeNorm < 1 and TwoSlopeNorm > 0:
-                            im1.set_clim(vmin=vmin, vmax=vmax,
-                                         vcenter=TwoSlopeNorm*vmax)
+                            im1.set_norm(colors.TwoSlopeNorm(vmin=vmin,
+                                                             vcenter=TwoSlopeNorm*vmax,
+                                                             vmax=vmax))
                         else:
                             im1.set_clim(vmin=vmin, vmax=vmax)
                         self.cbar.set_ticks(MultipleLocator(self.map_z_tick))

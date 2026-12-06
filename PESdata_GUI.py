@@ -2412,6 +2412,14 @@ class MainApp(App):
             report_error('Unable to compute the array!', err)
             self.create_map.text = "Compute histogram"
 
+    def show_static_slices(self):
+        if len(getattr(self.batch, 'static_cut_list', [])) == 0:
+            return False
+        if self.batch.Map_2D.ndim != 2:
+            return False
+        ordinate = str(getattr(self.batch, 'ordinate', 'delay')).strip().lower()
+        return ordinate in ('delay', 'td')
+
     def plot_histogram(self, config):
         if config.matplotlib == 'qt':
             get_ipython().run_line_magic('matplotlib', 'qt')
@@ -2422,7 +2430,7 @@ class MainApp(App):
             self.dpi = config.dpi
             self.fig_width = config.fig_width
             self.fig_height = config.fig_height
-        if len(self.batch.static_cut_list) > 0:
+        if self.show_static_slices():
             try:
                 self.cut = map_cut(self.batch, self.batch.static_cut_list,
                                    [0.5], 'Dim_y')
