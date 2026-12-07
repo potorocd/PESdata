@@ -208,12 +208,28 @@ def biexponential_decay(x, tzero, sigma,
     return comp_1 + comp_2 + offset
 
 
+def wespe_bam(delay, corrected, sign):
+    delay = np.asarray(delay, dtype=float)
+    shift = delay - np.asarray(corrected, dtype=float)
+    print(f'***{"+" if sign > 0 else "-"}BAM correction for the delay stage values was applied ({np.mean(sign*shift):.3f} ps average)***')
+    return delay + sign*shift
+
+
+def delay_correction(config):
+    value = str(getattr(config, 'BAM_cor', 'off')).strip().lower()
+    value = {'on': '-bam', 'bam': '-bam', 'lam': '-lam'}.get(value, value)
+    if value in ('+bam', '-bam', '+lam', '-lam'):
+        return (1 if value[0] == '+' else -1), value[1:]
+    return 0, None
+
+
 def delay_tag(config, is_static):
     if is_static:
         return ''
-    correction = str(getattr(config, 'BAM_cor', 'off')).lower()
-    correction = {'on': 'bam'}.get(correction, correction)
-    tag = f'_{correction}' if correction in ('bam', 'lam') else ''
+    sign, kind = delay_correction(config)
+    tag = ''
+    if kind is not None:
+        tag = f'_{kind}' if sign < 0 else f'_p{kind}'
     if str(getattr(config, 'delay_sign', '+')).strip() == '-':
         tag += '_neg'
     return tag
@@ -1542,10 +1558,14 @@ class read_file_WESPE:
                 self.PE = int(self.PE[0])
             if self.is_static is False:
                 try:
-                    if str(config.BAM_cor).lower() in ('on', 'bam'):
-                        self.DLD_delay = f.get(f'{self.hdf5_path}/delay_corrBAM')[0]
-                    else:
-                        self.DLD_delay = f.get(f'{self.hdf5_path}/delay')[0]
+                    self.DLD_delay = f.get(f'{self.hdf5_path}/delay')[0]
+                    sign, kind = delay_correction(config)
+                    if kind == 'bam':
+                        corrected = f.get(f'{self.hdf5_path}/delay_corrBAM')[0]
+                        self.DLD_delay = wespe_bam(self.DLD_delay, corrected,
+                                                   sign)
+                    elif kind == 'lam':
+                        print('!!! No LAM values in WESPE files - delay values are used without correction !!!')
                 except TypeError:
                     self.DLD_delay = np.full(self.DLD_energy.shape, self.static)
                     self.is_static = True
@@ -1624,10 +1644,14 @@ class read_file_WESPE:
                     self.PE = 0
             if self.is_static is False:
                 try:
-                    if str(config.BAM_cor).lower() in ('on', 'bam'):
-                        self.DLD_delay = f['delay_corrBAM'].values
-                    else:
-                        self.DLD_delay = f['delay'].values
+                    self.DLD_delay = f['delay'].values
+                    sign, kind = delay_correction(config)
+                    if kind == 'bam':
+                        self.DLD_delay = wespe_bam(self.DLD_delay,
+                                                   f['delay_corrBAM'].values,
+                                                   sign)
+                    elif kind == 'lam':
+                        print('!!! No LAM values in WESPE files - delay values are used without correction !!!')
                 except TypeError:
                     self.DLD_delay = np.full(self.DLD_energy.shape, self.static)
                     self.is_static = True
@@ -2686,19 +2710,19 @@ class read_file_MM(create_batch_WESPE):
                 delay = f[cols['delay']].values
                 if 'mm' in key_tokens[cols['delay']]:
                     delay = delay*MM_TO_PS
-                try:
-                    BAM_cor = config.BAM_cor.lower()
-                except:
-                    BAM_cor = ''
-                if BAM_cor == 'bam' and cols['bam'] is not None:
-                    self.DLD_delay = delay - f[cols['bam']].values/1000
-                    print(f'***BAM correction for the delay stage values was applied ({-np.mean(f[cols["bam"]])/1000:.3f} ps average)***')
-                elif BAM_cor == 'lam' and 'lam' in keys:
-                    self.DLD_delay = delay - f['lam'].values/1000
-                    print(f'***LAM correction for the delay stage values was applied ({-np.mean(f["lam"])/1000:.3f} ps average)***')
+                sign, kind = delay_correction(config)
+                column = None
+                if kind == 'bam':
+                    column = cols['bam']
+                elif kind == 'lam' and 'lam' in keys:
+                    column = 'lam'
+                if column is not None:
+                    shift = sign*f[column].values/1000
+                    self.DLD_delay = delay + shift
+                    print(f'***{"+" if sign > 0 else "-"}{kind.upper()} correction for the delay stage values was applied ({np.mean(shift):.3f} ps average)***')
                 else:
-                    if BAM_cor in ['bam', 'lam']:
-                        print(f'!!! No {BAM_cor.upper()} column found - delay values are used without correction !!!')
+                    if kind is not None:
+                        print(f'!!! No {kind.upper()} column found - delay values are used without correction !!!')
                     self.DLD_delay = delay
         else:
             self.DLD_delay = np.full(self.DLD_energy.shape, self.static)

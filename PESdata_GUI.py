@@ -374,13 +374,14 @@ class HoverHint(Label):
 
 
 SAVE_NC_OPTIONS = {'off': 'Off', 'on': 'On', 'overwrite': 'Overwrite'}
-BAM_COR_OPTIONS = {'off': 'Off', 'bam': 'BAM', 'lam': 'LAM'}
+BAM_COR_OPTIONS = {'off': 'Off', '+bam': '+BAM', '-bam': '-BAM',
+                   '+lam': '+LAM', '-lam': '-LAM'}
 
 
 def option_text(options, value, default):
     value = str(value).lower()
-    if options is BAM_COR_OPTIONS and value == 'on':
-        value = 'bam'
+    if options is BAM_COR_OPTIONS:
+        value = {'on': '-bam', 'bam': '-bam', 'lam': '-lam'}.get(value, value)
     return options.get(value, default)
 
 
