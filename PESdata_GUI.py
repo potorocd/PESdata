@@ -373,6 +373,7 @@ class HoverHint(Label):
             self.parent.remove_widget(self)
 
 
+ON_OFF_OPTIONS = {'off': 'Off', 'on': 'On'}
 FIT_OPTIONS = {'auto': 'Auto', 'voigt': 'Voigt', 'exp': 'Exp'}
 SAVE_NC_OPTIONS = {'off': 'Off', 'on': 'On', 'overwrite': 'Overwrite'}
 BAM_COR_OPTIONS = {'off': 'Off', '+bam': '+BAM', '-bam': '-BAM',
@@ -3606,15 +3607,10 @@ class MainApp(App):
                     halign='center'
                     )
 
-        self.blur_value = TextInput(
-                                    text=str(config.interpolation),
-                                    multiline=False,
-                                    pos_hint={"center_x": 0.5,
-                                              "center_y": 0.5},
-                                    size_hint=(0.5, 1),
-                                    font_name=config.kivy_font,
-                                    font_size=config.kivy_font_size
-                                    )
+        self.blur_value = format_spinner(
+            option_text(ON_OFF_OPTIONS, config.interpolation, 'Off'),
+            tuple(ON_OFF_OPTIONS.values()), light=True)
+        self.blur_value.size_hint = (0.5, 1)
 
         line_width_t0_line = Label(
                                   text="T0 line width",
@@ -3819,7 +3815,8 @@ class MainApp(App):
         self.config['line_type_grid_d'] = self.line_type_grid_d_value.text
         self.config['line_width_grid_d'] = float(self.line_width_grid_d_value.text)
         self.config['line_op_grid_d'] = float(self.line_op_grid_d_value.text)
-        self.config['interpolation'] = self.blur_value.text
+        self.config['interpolation'] = option_value(ON_OFF_OPTIONS,
+                                                    self.blur_value.text)
         self.config['line_width_t0_line'] = float(self.line_width_t0_line_value.text)
         self.config['line_op_t0_line'] = float(self.line_op_t0_line_value.text)
 
@@ -4069,7 +4066,8 @@ class MainApp(App):
         self.line_type_grid_d_value.text = str(config.line_type_grid_d)
         self.line_width_grid_d_value.text = str(config.line_width_grid_d)
         self.line_op_grid_d_value.text = str(config.line_op_grid_d)
-        self.blur_value.text = str(config.interpolation)
+        self.blur_value.text = option_text(ON_OFF_OPTIONS, config.interpolation,
+                                           'Off')
         self.line_width_t0_line_value.text = str(config.line_width_t0_line)
         self.line_op_t0_line_value.text = str(config.line_op_t0_line)
 
