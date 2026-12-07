@@ -208,6 +208,53 @@ def biexponential_decay(x, tzero, sigma,
     return comp_1 + comp_2 + offset
 
 
+def sum_maps(maps):
+    first = maps[0]
+    dims = first.dims
+    index, lookup = {}, {}
+    for dim in dims:
+        values = np.concatenate([np.asarray(m.coords[dim].values, dtype=float)
+                                 for m in maps])
+        union = np.unique(np.around(values, 9))
+        own = np.asarray(first.coords[dim].values, dtype=float)
+        if own.size > 1 and own[0] > own[-1]:
+            union = union[::-1]
+        index[dim] = union
+        lookup[dim] = {value: k for k, value in enumerate(union)}
+    total = np.zeros([index[dim].size for dim in dims])
+    extra = {}
+    for m in maps:
+        m = m.transpose(*dims)
+        positions = {dim: np.array([lookup[dim][value] for value in
+                                    np.around(np.asarray(m.coords[dim].values,
+                                                         dtype=float), 9)],
+                                   dtype=int)
+                     for dim in dims}
+        total[np.ix_(*[positions[dim] for dim in dims])] += np.nan_to_num(
+            np.asarray(m.values, dtype=float))
+        for name, coord in m.coords.items():
+            if name in dims or len(coord.dims) != 1:
+                continue
+            dim = coord.dims[0]
+            try:
+                values = np.asarray(coord.values, dtype=float)
+            except (TypeError, ValueError):
+                continue
+            if name not in extra:
+                extra[name] = (dim, np.full(index[dim].size, np.nan))
+            target = extra[name][1]
+            empty = np.isnan(target[positions[dim]])
+            target[positions[dim][empty]] = values[empty]
+    if all(np.issubdtype(m.dtype, np.integer) for m in maps):
+        total = total.astype(np.int64)
+    coords = {dim: index[dim] for dim in dims}
+    coords.update(extra)
+    total_map = xr.DataArray(total, dims=dims, coords=coords,
+                             name=first.name)
+    total_map.attrs = dict(first.attrs)
+    return total_map
+
+
 def wespe_bam(delay, corrected, sign):
     delay = np.asarray(delay, dtype=float)
     shift = delay - np.asarray(corrected, dtype=float)
@@ -461,26 +508,7 @@ class create_batch_WESPE:
         self.delay_step = self.batch_list[0].delay_step
         self.ordinate = self.batch_list[0].ordinate
         attrs = self.batch_list[0].Map_2D.attrs
-        for counter, i in enumerate(self.batch_list):
-            if counter == 0:
-                total_map = i.Map_2D
-            else:
-                total_map = total_map + i.Map_2D
-        total_map.attrs = attrs
-        try:
-            total_map.coords['Binding energy']
-            total_map.coords['Kinetic energy']
-        except KeyError:
-            total_map = xr.DataArray([])
-        if np.min(total_map.values.shape) == 0:
-            concat_list = []
-            for counter, i in enumerate(self.batch_list):
-                concat_list.append(i.Map_2D)
-            total_map = xr.combine_by_coords(concat_list, compat='override')
-            total_map.coords['Delay stage values'] = total_map.coords['Dim_y']
-            total_map = total_map.to_array(dim='variable', name=None)
-            total_map = total_map.sum(dim='variable')
-            total_map.attrs = attrs
+        total_map = sum_maps([i.Map_2D for i in self.batch_list])
 
         if np.min(total_map.values.shape) == 0:
             total_map.attrs['Merge successful'] = False
@@ -2405,26 +2433,7 @@ class create_batch_MM(create_batch_WESPE):
         self.delay_step = self.batch_list[0].delay_step
         self.ordinate = self.batch_list[0].ordinate
         attrs = self.batch_list[0].Map_2D.attrs
-        for counter, i in enumerate(self.batch_list):
-            if counter == 0:
-                total_map = i.Map_2D
-            else:
-                total_map = total_map + i.Map_2D
-        total_map.attrs = attrs
-        try:
-            total_map.coords['Binding energy']
-            total_map.coords['Kinetic energy']
-        except KeyError:
-            total_map = xr.DataArray([])
-        if np.min(total_map.values.shape) == 0:
-            concat_list = []
-            for counter, i in enumerate(self.batch_list):
-                concat_list.append(i.Map_2D)
-            total_map = xr.combine_by_coords(concat_list, compat='override')
-            total_map.coords[attrs['y_label']] = total_map.coords['Dim_y']
-            total_map = total_map.to_array(dim='variable', name=None)
-            total_map = total_map.sum(dim='variable')
-            total_map.attrs = attrs
+        total_map = sum_maps([i.Map_2D for i in self.batch_list])
 
         if np.min(total_map.values.shape) == 0:
             total_map.attrs['Merge successful'] = False
@@ -2829,7 +2838,7 @@ class read_file_MM(create_batch_WESPE):
                 self.diode = np.delete(self.diode, del_list)
 
     def create_map(self, energy_step=0.05, delay_step=0.1, z_step=100,
-                   ordinate='td', save='on'):
+                   ordinate='td', save='on', z_absolute=False):
         '''
         Method for creation of delay-energy map from the data loaded at
         initialization.
@@ -3076,12 +3085,13 @@ class read_file_MM(create_batch_WESPE):
             image_data_y = np.around(image_data_y, self.decimal_n(delay_step))
 
             if self.switch_3D is True:
-                if z_step >= 100:
+                if z_step >= 100 and z_absolute is False:
                     z_step = (z_parameter.max()-z_parameter.min())/z_step
                     z_step = np.around(z_step, 3)
-                image_data_z = np.arange(z_parameter.min(),
-                                         z_parameter.max()+z_step,
-                                         z_step)
+                image_data_z = np.arange(
+                    self.rounding(z_parameter.min(), z_step),
+                    self.rounding(z_parameter.max(), z_step) + z_step,
+                    z_step)
                 image_data_z = np.around(image_data_z,
                                          self.decimal_n(z_step))
 

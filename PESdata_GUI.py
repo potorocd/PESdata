@@ -2554,12 +2554,23 @@ class MainApp(App):
                 for i in batch.batch_list:
                     for B_range, B_type in filters:
                         i.Bunch_filter(B_range, B_type=B_type)
+                step_z = z_step if config.file_type == 'MM' else None
+                z_absolute = False
+                if (config.file_type == 'MM' and len(ordinate) > 2
+                        and z_step >= 100):
+                    values = [getattr(i, i.unit_dict[ordinate[2]][3])
+                              for i in batch.batch_list]
+                    z_min = min(np.nanmin(v) for v in values)
+                    z_max = max(np.nanmax(v) for v in values)
+                    step_z = np.around((z_max - z_min)/z_step, 3)
+                    z_absolute = True
                 for i in batch.batch_list:
                     self.check_cancel()
                     if config.file_type == 'MM':
-                        i.create_map(energy_step, delay_step, z_step,
+                        i.create_map(energy_step, delay_step, step_z,
                                      ordinate=ordinate,
-                                     save=config.save_nc)
+                                     save=config.save_nc,
+                                     z_absolute=z_absolute)
                     elif config.file_type == 'WESPE':
                         i.create_map(energy_step, delay_step,
                                      ordinate=ordinate,
