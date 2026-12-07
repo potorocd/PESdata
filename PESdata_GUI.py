@@ -29,7 +29,7 @@ from kivy.uix.gridlayout import GridLayout
 from kivy.uix.spinner import Spinner, SpinnerOption
 from kivy.core.window import Window
 from kivy.core.image import Image as CoreImage
-from kivy.graphics import Color, Rectangle, Triangle
+from kivy.graphics import Color, Rectangle, Triangle, Line, Ellipse
 from kivy.clock import Clock
 from kivy.utils import get_color_from_hex
 from weakref import WeakKeyDictionary
@@ -373,6 +373,7 @@ class HoverHint(Label):
             self.parent.remove_widget(self)
 
 
+FIT_OPTIONS = {'auto': 'Auto', 'voigt': 'Voigt', 'exp': 'Exp'}
 SAVE_NC_OPTIONS = {'off': 'Off', 'on': 'On', 'overwrite': 'Overwrite'}
 BAM_COR_OPTIONS = {'off': 'Off', '+bam': '+BAM', '-bam': '-BAM',
                    '+lam': '+LAM', '-lam': '-LAM'}
@@ -414,6 +415,26 @@ def step_keys(file_type):
 
 def field_text(key):
     return str(read_config().get(key, FIELD_DEFAULTS[key]))
+
+
+def add_state_circle(button):
+    def redraw(*args):
+        size = button.font_size*0.62
+        gap = size*0.55
+        button.padding = (0, 0, size + gap, 0)
+        x = (button.center_x - (size + gap)/2 + button.texture_size[0]/2
+             + gap)
+        y = button.center_y - size/2
+        button.canvas.after.clear()
+        with button.canvas.after:
+            Color(1, 1, 1, 1)
+            Line(circle=(x + size/2, y + size/2, size/2), width=1.4)
+            if button.state == 'down':
+                Ellipse(pos=(x + size*0.22, y + size*0.22),
+                        size=(size*0.56, size*0.56))
+
+    button.bind(pos=redraw, size=redraw, state=redraw, font_size=redraw,
+                texture_size=redraw)
 
 
 def fit_text(widget):
@@ -1347,41 +1368,41 @@ class MainApp(App):
                     halign='center'
                     )
         # [0,1] norm
-        self.m2 = ToggleButton(text='Norm [0,1]: OFF',
+        self.m2 = ToggleButton(text='Norm [0,1]',
                                state='normal',
                                font_name=config.kivy_font,
                                font_size=config.kivy_font_size,
                                pos_hint={"center_x": 0.5, "center_y": 0.5},
-                               size_hint=(0.2, 1)
+                               size_hint=(0.19, 1)
                                )
-        self.m2.bind(on_press=self.callback_m2)
+        add_state_circle(self.m2)
         # [-1,1] norm
-        self.m3 = ToggleButton(text='Norm [-1,1]: OFF',
+        self.m3 = ToggleButton(text='Norm [-1,1]',
                                state='normal',
                                font_name=config.kivy_font,
                                font_size=config.kivy_font_size,
                                pos_hint={"center_x": 0.5, "center_y": 0.5},
                                size_hint=(0.2, 1)
                                )
-        self.m3.bind(on_press=self.callback_m3)
+        add_state_circle(self.m3)
         # Smoothing
-        self.m4 = ToggleButton(text='Smoothing: OFF',
+        self.m4 = ToggleButton(text='Smooth',
                                state='normal',
                                font_name=config.kivy_font,
                                font_size=config.kivy_font_size,
                                pos_hint={"center_x": 0.5, "center_y": 0.5},
-                               size_hint=(0.2, 1)
+                               size_hint=(0.17, 1)
                                )
-        self.m4.bind(on_press=self.callback_m4)
+        add_state_circle(self.m4)
         # Derivative
-        self.m5 = ToggleButton(text='Derivative: OFF',
+        self.m5 = ToggleButton(text='d/dx',
                                state='normal',
                                font_name=config.kivy_font,
                                font_size=config.kivy_font_size,
                                pos_hint={"center_x": 0.5, "center_y": 0.5},
-                               size_hint=(0.2, 1)
+                               size_hint=(0.14, 1)
                                )
-        self.m5.bind(on_press=self.callback_m5)
+        add_state_circle(self.m5)
 
         self.create_cut_fit_plot = Button(text="Fit",
                                           bold=True,
@@ -1389,7 +1410,7 @@ class MainApp(App):
                                           font_name=config.kivy_font,
                                           font_size=config.kivy_font_size_title,
                                           color=config.kivy_color_white,
-                                          size_hint=(0.2, 1),
+                                          size_hint=(0.19, 1),
                                           pos_hint={"center_x": 0.5,
                                                     "center_y": 0.5}
                                           )
@@ -1403,6 +1424,15 @@ class MainApp(App):
         self.box14.add_widget(self.m4)
         self.box14.add_widget(self.m5)
         self.box14.add_widget(self.create_cut_fit_plot)
+        self.fit_type = format_spinner(
+            option_text(FIT_OPTIONS, getattr(config, 'fit_type', 'auto'),
+                        'Auto'),
+            tuple(FIT_OPTIONS.values()))
+        self.fit_type.size_hint = (0.11, 1)
+        self.fit_type.bold = False
+        self.fit_type.font_size = config.kivy_font_size
+        self.fit_type.bind(text=self.fit_type_callback)
+        self.box14.add_widget(self.fit_type)
 
         '''CREATE PLOT'''
         self.create_cut_plot = Button(text="Make slices",
@@ -3020,7 +3050,7 @@ class MainApp(App):
                 self.cut.savgol_smooth()
             if self.m5.state == 'down':
                 self.cut.derivative()
-            self.cut.make_fit()
+            self.cut.make_fit(option_value(FIT_OPTIONS, self.fit_type.text))
 
             if add_map is True and cc_trigger is False:
                 plot = plot_files([self.batch, self.cut], dpi=self.dpi,
@@ -3058,6 +3088,14 @@ class MainApp(App):
             print('Traceback:')
             print(extract_tb(exc_info()[-1]))
             self.create_cut_fit_plot.text = "Fit"
+
+    def fit_type_callback(self, instance, value):
+        stored = read_config()
+        stored['fit_type'] = option_value(FIT_OPTIONS, value)
+        with open('packages/config.json', 'w') as json_file:
+            json.dump(stored, json_file)
+        if isinstance(getattr(self, 'config', None), dict):
+            self.config['fit_type'] = stored['fit_type']
 
     def save_map_format_callback(self, instance, value):
         with open('packages/config.json', 'r') as json_file:
@@ -4148,30 +4186,6 @@ class MainApp(App):
             self.k7.text = 'Align: ON'
         else:
             self.k7.text = 'Align: OFF'
-
-    def callback_m2(self, instance):
-        if self.m2.state == 'down':
-            self.m2.text = 'Norm [0,1]: ON'
-        else:
-            self.m2.text = 'Norm [0,1]: OFF'
-
-    def callback_m3(self, instance):
-        if self.m3.state == 'down':
-            self.m3.text = 'Norm [-1,1]: ON'
-        else:
-            self.m3.text = 'Norm [-1,1]: OFF'
-
-    def callback_m4(self, instance):
-        if self.m4.state == 'down':
-            self.m4.text = 'Smoothing: ON'
-        else:
-            self.m4.text = 'Smoothing: OFF'
-
-    def callback_m5(self, instance):
-        if self.m5.state == 'down':
-            self.m5.text = 'Derivative: ON'
-        else:
-            self.m5.text = 'Derivative: OFF'
 
     def callback_DLD(self, instance):
         if self.DLD_toggle.state == 'down':

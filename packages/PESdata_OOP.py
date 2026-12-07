@@ -5431,7 +5431,7 @@ class map_cut:
             self.cut_info.attrs['y_label_a'] = 'Index'
             self.cut_info.attrs['y_units_a'] = 'units'
 
-    def make_fit(self):
+    def make_fit(self, fit_type='auto'):
         '''
         Method for fitting of the very first slice with singular Voigt curve.
         It is supposed to be used for finding time zero.
@@ -5493,6 +5493,9 @@ class map_cut:
         RMS_1 = np.sqrt(np.sum(RMS_1**2)/RMS_1.shape[0])
 
         '''Biexp fit'''
+        if fit_type == 'voigt':
+            self.fit = True
+            return
         try:
             if axis_step > 0:
                 x = -x
@@ -5561,15 +5564,17 @@ class map_cut:
                     elif self.amp1/self.amp2 < 1/50:
                         check = False
 
-            if RMS_2 < RMS_1 and check is True and self.axis == 'Dim_x':
+            if fit_type == 'exp' or (RMS_2 < RMS_1 and check is True
+                                     and self.axis == 'Dim_x'):
                 self.x_fit = x_fit
                 self.y_fit = y_fit
                 self.center = center
                 self.fwhm = fwhm
                 self.tconst1 = tconst1
                 self.tconst2 = tconst2
-        except:
-            pass
+        except Exception:
+            if fit_type == 'exp':
+                print('!!! Exponential fit failed - the Voigt fit is shown !!!')
         self.fit = True
 
     def dif_plot(self):
