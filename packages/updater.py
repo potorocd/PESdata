@@ -10,8 +10,10 @@ import importlib.metadata
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
+import time
 import urllib.request
 from datetime import datetime
 
@@ -242,13 +244,37 @@ def apply_update(app_dir, info, progress=print):
             os.makedirs(os.path.dirname(copy), exist_ok=True)
             shutil.copy2(target, copy)
     progress('Replacing the files')
-    for path, data in new.items():
-        target = os.path.join(app_dir, *path.split('/'))
-        with open(target + '.new', 'wb') as file:
-            file.write(data)
-        os.replace(target + '.new', target)
+    targets = {path: os.path.join(app_dir, *path.split('/')) for path in new}
+    try:
+        for path, data in new.items():
+            with open(targets[path] + '.new', 'wb') as file:
+                file.write(data)
+        for path in new:
+            replace_file(targets[path] + '.new', targets[path])
+    finally:
+        for target in targets.values():
+            if os.path.exists(target + '.new'):
+                try:
+                    os.remove(target + '.new')
+                except OSError:
+                    pass
     write_state(app_dir, commit, info['files'])
     return backup
+
+
+def replace_file(source, target):
+    for attempt in range(10):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            time.sleep(0.3)
+    try:
+        os.chmod(target, stat.S_IREAD | stat.S_IWRITE)
+    except OSError:
+        pass
+    shutil.copyfile(source, target)
+    os.remove(source)
 
 
 if __name__ == '__main__':
