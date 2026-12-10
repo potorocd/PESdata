@@ -308,6 +308,13 @@ def plain_text(text):
     return re.sub(r'\[/?[a-z][^\]]*\]', '', str(text))
 
 
+def current_file_type():
+    try:
+        return read_config().get('file_type', config.file_type)
+    except (OSError, ValueError):
+        return config.file_type
+
+
 def data_preview(run):
     head = getattr(run, 'data_head', None)
     if head is None or not hasattr(head, 'columns') or len(head) == 0:
@@ -344,7 +351,7 @@ def run_details(run):
         return f'{value:.{digits}f}{unit}'
 
     static = bool(run.is_static)
-    mm = config.file_type == 'MM'
+    mm = current_file_type() == 'MM'
     tag = getattr(run, 'delay_tag', '')
     corrections = {'': 'none', '_bam': '-BAM', '_pbam': '+BAM',
                    '_lam': '-LAM', '_plam': '+LAM'}
@@ -413,7 +420,8 @@ def run_details(run):
 
 def run_table(batch, elapsed):
     runs = list(getattr(batch, 'batch_list', []))
-    if config.file_type not in ('WESPE', 'MM') or not runs:
+    file_type = current_file_type()
+    if file_type not in ('WESPE', 'MM') or not runs:
         return None
     names = [run_name(run) for run in runs]
 
@@ -497,7 +505,7 @@ def run_table(batch, elapsed):
             return WARN.format(text) if i in flagged_ke else text
         if key == 'kerange':
             return span(run.KE_min, run.KE_max,
-                        3 if config.file_type == 'MM' else 2)
+                        3 if file_type == 'MM' else 2)
         if key == 'berange':
             if not hasattr(run, 'BE_min') or missing(run, 'mono'):
                 return NO_DATA
@@ -536,8 +544,8 @@ def run_table(batch, elapsed):
             return re.split(r'[\\/]', str(run.file_full))[-1]
         return ''
 
-    energy = 'TOF range' if config.file_type == 'MM' else 'KE range (eV)'
-    keys = [('Type', 'type')] + ([] if config.file_type == 'MM' else
+    energy = 'TOF range' if file_type == 'MM' else 'KE range (eV)'
+    keys = [('Type', 'type')] + ([] if file_type == 'MM' else
                                  [('Detector', 'detector')]) + [
             ('Electrons', 'electrons'), ('KE / PE (eV)', 'kepe'),
             (energy, 'kerange'), ('BE range (eV)', 'berange'),
@@ -665,9 +673,17 @@ class HoverHint(Label):
 
 ON_OFF_OPTIONS = {'off': 'Off', 'on': 'On'}
 FIT_OPTIONS = {'auto': 'Auto', 'voigt': 'Voigt', 'exp': 'Exp'}
-SAVE_NC_OPTIONS = {'off': 'Off', 'on': 'On', 'overwrite': 'Overwrite'}
+SAVE_NC_OPTIONS = {'auto': 'Auto', 'off': 'Off', 'on': 'On',
+                   'overwrite': 'Overwrite'}
 BAM_COR_OPTIONS = {'off': 'Off', '+bam': '+BAM', '-bam': '-BAM',
                    '+lam': '+LAM', '-lam': '-LAM'}
+
+
+def save_nc_mode(config):
+    mode = str(getattr(config, 'save_nc', 'auto')).strip().lower()
+    if mode not in ('off', 'on', 'overwrite'):
+        mode = 'on' if getattr(config, 'file_type', '') == 'ALS' else 'off'
+    return mode
 
 
 def option_text(options, value, default):
@@ -3163,16 +3179,16 @@ class MainApp(App):
                     if config.file_type == 'MM':
                         i.create_map(energy_step, delay_step, step_z,
                                      ordinate=ordinate,
-                                     save=config.save_nc,
+                                     save=save_nc_mode(config),
                                      z_absolute=z_absolute)
                     elif config.file_type == 'WESPE':
                         i.create_map(energy_step, delay_step,
                                      ordinate=ordinate,
-                                     save=config.save_nc)
+                                     save=save_nc_mode(config))
                     elif config.file_type == 'ALS':
                         i.create_map(ordinate=ordinate, bunch_sel=bunch_sel,
                                      DLD_t_res=DLD_t_res,
-                                     save=config.save_nc)
+                                     save=save_nc_mode(config))
                     else:
                         i.create_map()
                     if set_BE:
@@ -4063,9 +4079,15 @@ class MainApp(App):
                         )
 
         self.save_nc_value = format_spinner(
-            option_text(SAVE_NC_OPTIONS, config.save_nc, 'On'),
+            option_text(SAVE_NC_OPTIONS, config.save_nc, 'Auto'),
             tuple(SAVE_NC_OPTIONS.values()), light=True)
         self.save_nc_value.size_hint = (0.5, 1)
+        if hasattr(self, 'hint'):
+            self.hint.add(self.save_nc_value,
+                          'Auto: save and reuse .nc maps for ALS only\n'
+                          'On: reuse saved maps, save new ones\n'
+                          'Overwrite: always compute and save\n'
+                          'Off: never save')
 
         bam_cor = Label(
                         text="Delay correction / sign",
@@ -4661,7 +4683,7 @@ class MainApp(App):
         self.map_scale_value.text = str(config.TwoSlopeNorm)
         self.line_type_d_value.text = str(config.line_type_d)
         self.save_nc_value.text = option_text(SAVE_NC_OPTIONS,
-                                              config.save_nc, 'On')
+                                              config.save_nc, 'Auto')
         self.bam_cor_value.text = option_text(BAM_COR_OPTIONS,
                                               config.BAM_cor, 'Off')
         self.delay_sign_value.text = str(getattr(config, 'delay_sign', '+'))
