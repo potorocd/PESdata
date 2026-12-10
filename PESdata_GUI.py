@@ -677,11 +677,99 @@ def run_table(batch, elapsed):
             'columns': columns, 'text': text}
 
 
+def numbers(text, count=None, positive=False, integer=False):
+    parts = [part.strip() for part in text.split(',')]
+    try:
+        values = [int(p) if integer else float(p) for p in parts]
+    except ValueError:
+        return None
+    if count is not None and len(values) != count:
+        return None
+    if positive and any(v <= 0 for v in values):
+        return None
+    return values
+
+
+def check_setting(text):
+    return None if numbers(text, 1) else \
+        'Expected a number with a dot, like 20.5'
+
+
+def check_number(text):
+    return None if numbers(text, 1) else 'Expected a number like 1328.2'
+
+
+def check_step(text):
+    return None if numbers(text, 1, positive=True) else \
+        'Expected a positive number like 0.05'
+
+
+def check_range(text):
+    return None if numbers(text, 2) else 'Expected two numbers like -0.5,4'
+
+
+def check_macrobunch(text):
+    values = numbers(text, 2)
+    if values is None:
+        return 'Expected two numbers in % like 0,80'
+    if not all(0 <= value <= 100 for value in values):
+        return 'Expected values between 0 and 100, like 0,80'
+    return None
+
+
+def check_custom_filter(text):
+    if config.file_type not in ('WESPE', 'MM'):
+        return check_range(text)
+    keys = ('x', 'y', 't', 'd', 'b', 'bam', 'mono')
+    for part in text.split(';'):
+        items = [item.strip() for item in part.split(',')]
+        if len(items) != 3 or items[0].lower() not in keys:
+            return ('Expected key,min,max like b,0,400\n'
+                    'Keys: ' + ', '.join(keys))
+        if numbers(','.join(items[1:]), 2) is None:
+            return f'Expected two numbers after "{items[0]}"'
+    return None
+
+
+def check_dims(text):
+    letters = text.strip().lower()
+    if len(letters) not in (2, 3) or len(set(letters)) != len(letters) \
+            or any(letter not in 'xytdb' for letter in letters):
+        return 'Expected 2 or 3 different letters from x, y, t, d, b'
+    return None
+
+
+def check_positions(text):
+    parts = [part.strip().lower() for part in text.split(',')]
+    if parts[0] in ('cc', 'ccp', 'cci', 'cct', 'main', 'sb'):
+        return None
+    if numbers(text) is None:
+        return ('Expected numbers like -0.5,1\n'
+                'or a keyword: Main, SB,hv, cci, cc, ccp, cct')
+    return None
+
+
+def check_widths(text):
+    return None if numbers(text, positive=True) else \
+        'Expected positive numbers like 0.5 or 0.5,1'
+
+
+def check_folder(text):
+    return None if os.path.isdir(text.strip()) else 'Folder not found'
+
+
+def check_runs(text):
+    parts = [part.strip() for part in text.split(',')]
+    if not text.strip() or any(not part for part in parts):
+        return 'Expected run numbers separated by commas, like 37378,37379'
+    return None
+
+
 class HoverHint(Label):
     def __init__(self, **kwargs):
         super().__init__(font_name=config.kivy_font,
                          font_size=config.kivy_font_size * 0.8,
-                         color=(0, 0, 0, 1),
+                         color=(0, 0, 0, 1), markup=True,
                          padding=(10, 6),
                          size_hint=(None, None),
                          **kwargs)
@@ -694,6 +782,7 @@ class HoverHint(Label):
                   size=self.redraw)
         self.target = None
         self.texts = {}
+        self.errors = {}
         self.event = None
         Window.bind(mouse_pos=self.on_mouse_pos,
                     on_cursor_leave=lambda *args: self.reset())
@@ -738,7 +827,14 @@ class HoverHint(Label):
 
     def show(self, *args):
         text = self.texts[self.target]
-        self.text = text() if callable(text) else text
+        text = text() if callable(text) else text
+        error = self.errors.get(self.target)
+        if error:
+            text = f'[color=c00000][b]{error}[/b][/color]' + (
+                '\n' + text if text else '')
+        if not text:
+            return
+        self.text = text
         if self.parent is None:
             Window.add_widget(self)
         self.place()
@@ -1998,6 +2094,7 @@ class MainApp(App):
         self.reset_save_text = lambda dt: None
         self.remember_fields()
         self.add_hints()
+        self.add_checks()
         Clock.schedule_once(self.check_for_update, 3)
         self.action_buttons = [self.upload_runs, settings_popup,
                                self.create_map, self.create_plot,
@@ -2159,6 +2256,59 @@ class MainApp(App):
 
         update.bind(on_press=start)
         popup.open()
+
+    def add_checks(self):
+        def step(index):
+            def check(text):
+                label = (self.e2 if index == 0 else self.e5).text
+                if label == 'DLD bins':
+                    return None if numbers(text, 1, True, True) else \
+                        'Expected a whole number like 1500'
+                if label == 'Bunch selection':
+                    values = numbers(text, integer=True)
+                    return None if values and len(values) <= 2 else \
+                        'Expected a bunch number like 4 or a range like 1,10'
+                return check_step(text)
+            return check
+
+        self.checks = {self.directory_input: check_folder,
+                       self.run_numbers_input: check_runs,
+                       self.d3: check_number,
+                       self.e3: step(0),
+                       self.e6: step(1),
+                       self.e9: check_step,
+                       self.f3: check_macrobunch,
+                       self.f6: check_custom_filter,
+                       self.hist_mode: check_dims,
+                       self.i3: check_range,
+                       self.i6: check_range,
+                       self.l3: check_positions,
+                       self.l6: check_widths}
+        for field, check in self.checks.items():
+            self.watch_field(field, check)
+        for label in (self.e2, self.e5):
+            label.bind(text=lambda *args: [self.check_field(f, c) for f, c
+                                           in self.checks.items()])
+
+    def watch_field(self, field, check):
+        field.normal_color = list(field.background_color)
+        field.bind(text=lambda w, text: self.check_field(field, check))
+        self.check_field(field, check)
+
+    def check_field(self, field, check):
+        try:
+            error = check(field.text)
+        except Exception:
+            error = None
+        if error:
+            self.hint.errors[field] = error
+            field.background_color = (1, 0.72, 0.72, 1)
+        else:
+            self.hint.errors.pop(field, None)
+            field.background_color = getattr(field, 'normal_color',
+                                             (1, 1, 1, 1))
+        if field not in self.hint.texts:
+            self.hint.add(field, '')
 
     def add_hints(self):
         self.hint = HoverHint()
@@ -4491,6 +4641,15 @@ class MainApp(App):
         popupWindow = Popup(title="Settings",
                             content=Settings_window)
         close_button.bind(on_press=lambda x: popupWindow.dismiss())
+        for name in ('axes_linewidth_value', 'dpi_value', 'fig_height_value',
+                     'fig_width_value', 'font_size_axis_value',
+                     'font_size_value', 'kivy_font_size_title_value',
+                     'kivy_font_size_value', 'line_op_d_value',
+                     'line_op_grid_d_value', 'line_op_t0_line_value',
+                     'line_width_d_value', 'line_width_grid_d_value',
+                     'line_width_t0_line_value', 'map_scale_value',
+                     'marker_size_d_value'):
+            self.watch_field(getattr(self, name), check_setting)
         popupWindow.open()
 
     def callback_save_settings(self, instance):
