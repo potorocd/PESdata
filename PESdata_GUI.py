@@ -9,6 +9,7 @@ email:  dmitrii.potorochin@desy.de
 """
 # Switching off internal Kivy logger to exclude spamming
 import os
+import re
 os.environ["KIVY_NO_CONSOLELOG"] = "1"
 # Configs must be set up before loading the app
 from kivy.config import Config
@@ -27,6 +28,9 @@ from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.spinner import Spinner, SpinnerOption
+from kivy.uix.relativelayout import RelativeLayout
+from kivy.uix.widget import Widget
+from kivy.core.clipboard import Clipboard
 from kivy.core.window import Window
 from kivy.core.image import Image as CoreImage
 from kivy.graphics import Color, Rectangle, Triangle, Line, Ellipse
@@ -287,6 +291,292 @@ def update_font_sizes(*args):
             if new != current:
                 widget.font_size = new
             _font_sizes[widget] = (base, new)
+
+
+NO_DATA = '[color=888888]no data[/color]'
+WARN = '[color=ffa640]{}[/color]'
+
+
+def run_name(run):
+    name = str(run.run_num)
+    if getattr(run, 'static_marker', False) and not name.endswith('s'):
+        name += 's'
+    return name
+
+
+def plain_text(text):
+    return re.sub(r'\[/?[a-z][^\]]*\]', '', str(text))
+
+
+def data_preview(run):
+    head = getattr(run, 'data_head', None)
+    if head is None or not hasattr(head, 'columns') or len(head) == 0:
+        return None
+
+    def text(value):
+        if isinstance(value, (float, np.floating)):
+            return f'{value:.6g}' if np.isfinite(value) else NO_DATA
+        return str(value)
+
+    titles = [str(head.index.name or '#')] + [str(c) for c in head.columns]
+    rows = [[str(index)] + [text(v) for v in values]
+            for index, values in zip(head.index, head.itertuples(index=False))]
+    return titles, rows
+
+
+def run_details(run):
+    if not hasattr(run, 'e_num'):
+        return None
+
+    def missing(attr):
+        value = getattr(run, attr, None)
+        return value is None or np.ndim(value) == 0
+
+    def number(attr, digits=2, unit='', check=None):
+        if check is not None and missing(check):
+            return NO_DATA
+        try:
+            value = float(getattr(run, attr))
+        except (TypeError, ValueError, AttributeError):
+            return NO_DATA
+        if not np.isfinite(value):
+            return NO_DATA
+        return f'{value:.{digits}f}{unit}'
+
+    static = bool(run.is_static)
+    mm = config.file_type == 'MM'
+    tag = getattr(run, 'delay_tag', '')
+    corrections = {'': 'none', '_bam': '-BAM', '_pbam': '+BAM',
+                   '_lam': '-LAM', '_plam': '+LAM'}
+    correction = corrections.get(tag.replace('_neg', ''), tag)
+    if tag.endswith('_neg'):
+        correction += ', sign -'
+    full = str(run.file_full)
+    file_name = re.split(r'[\\/]', full)[-1]
+    folder = full[:len(full) - len(file_name)].rstrip('\\/')
+    general = [('File', file_name),
+               ('Folder', folder or NO_DATA),
+               ('Type', 'Static' if static else 'Delay scan'),
+               ('Electrons', f'{int(run.e_num):,}')]
+    if not mm:
+        general.append(('Detector', str(getattr(run, 'DLD', ''))))
+    columns = getattr(run, 'columns_used', None)
+    if isinstance(columns, dict):
+        columns = [(str(key), str(value)) for key, value in columns.items()
+                   if value is not None]
+    elif columns:
+        columns = [('Columns', str(columns))]
+    energy_unit = '' if mm else ' eV'
+    energy = []
+    if np.ndim(getattr(run, 'KE', [])) == 0:
+        energy += [('Kinetic energy (KE)', f'{run.KE:g} eV'),
+                   ('Pass energy (PE)', f'{run.PE:g} eV')]
+    digits = 3 if mm else 2
+    energy += [('Min ' + ('TOF' if mm else 'KE'),
+                number('KE_min', digits, energy_unit)),
+               ('Max ' + ('TOF' if mm else 'KE'),
+                number('KE_max', digits, energy_unit)),
+               ('Mean ' + ('TOF' if mm else 'KE'),
+                number('KE_mean', digits, energy_unit))]
+    if hasattr(run, 'BE_min'):
+        energy += [('Min BE', number('BE_min', 2, ' eV', 'mono')),
+                   ('Max BE', number('BE_max', 2, ' eV', 'mono')),
+                   ('Mean BE', number('BE_mean', 2, ' eV', 'mono'))]
+    energy.append(('FEL mono', number('mono_mean', 2, ' eV', 'mono')))
+    if static:
+        delay = [('Delay', 'static run (no delay scan)')]
+        if getattr(run, 'static', None) is not None:
+            delay.append(('Assigned value', str(run.static)))
+    else:
+        delay = [('Min delay', number('delay_min', 2, ' ps')),
+                 ('Max delay', number('delay_max', 2, ' ps')),
+                 ('Mean delay', number('delay_mean', 2, ' ps')),
+                 ('Correction', correction)]
+    bunches = [('MacroBunches', f'{int(run.B_num):,}'),
+               ('MicroBunches', str(run.MB_num)
+                if np.ndim(run.MB_num) == 0 else NO_DATA)]
+    intensity = [('Min GMD', number('GMD_min', 2, check='GMD')),
+                 ('Max GMD', number('GMD_max', 2, check='GMD')),
+                 ('Mean GMD', number('GMD_mean', 2, check='GMD'))]
+    if missing('diode'):
+        intensity.append(('Mean diode', NO_DATA))
+    else:
+        value = float(np.nanmean(run.diode))
+        intensity.append(('Mean diode', f'{value:.3g}'
+                          if np.isfinite(value) else NO_DATA))
+    sections = [('General', general), ('Energy', energy), ('Delay', delay),
+                ('Bunches', bunches), ('Intensity', intensity)]
+    if columns:
+        sections.append(('Data columns', columns))
+    return sections
+
+
+def run_table(batch, elapsed):
+    runs = list(getattr(batch, 'batch_list', []))
+    if config.file_type not in ('WESPE', 'MM') or not runs:
+        return None
+    names = [run_name(run) for run in runs]
+
+    def missing(run, attr):
+        value = getattr(run, attr, None)
+        return value is None or np.ndim(value) == 0
+
+    def number(value, digits=2):
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return None
+        return None if not np.isfinite(value) else f'{value:.{digits}f}'
+
+    def span(low, high, digits=2, unit=''):
+        low, high = number(low, digits), number(high, digits)
+        if low is None or high is None:
+            return NO_DATA
+        return f'{low} \u2026 {high}{unit}'
+
+    static = [bool(run.is_static) for run in runs]
+    mixed = any(static) and not all(static)
+    checks = []
+    if mixed:
+        listed = [n for n, s in zip(names, static) if s == (sum(static) <=
+                                                               len(runs)/2)]
+        checks.append((False, 'Static and delay scans mixed ('
+                       + ', '.join(listed) + ')'))
+    elif len(runs) > 1:
+        checks.append((True, 'All runs are static' if all(static)
+                       else 'All runs are delay scans'))
+    flagged_ke = set()
+    ke = [run.KE for run in runs]
+    if all(np.ndim(k) == 0 for k in ke) and len(runs) > 1:
+        median = np.median(ke)
+        if np.max(ke) - np.min(ke) > 5:
+            flagged_ke = {i for i, k in enumerate(ke) if abs(k - median) > 2.5}
+            checks.append((False, 'Different energy regions ('
+                           + ', '.join(names[i] for i in sorted(flagged_ke))
+                           + ')'))
+        else:
+            checks.append((True, 'Same energy region'))
+    flagged_mono = set()
+    mono = [None if missing(run, 'mono') else float(run.mono_mean)
+            for run in runs]
+    known = [m for m in mono if m is not None and np.isfinite(m)]
+    if len(known) > 1:
+        median = np.median(known)
+        if max(known) - min(known) > 0.15:
+            flagged_mono = {i for i, m in enumerate(mono)
+                            if m is not None and abs(m - median) > 0.075}
+            checks.append((False, f'Mono differs by '
+                           f'{max(known) - min(known):.2f} eV ('
+                           + ', '.join(names[i] for i in sorted(flagged_mono))
+                           + ')'))
+        else:
+            checks.append((True, 'No mono jumps'))
+
+    corrections = {'': 'none', '_bam': '-BAM', '_pbam': '+BAM',
+                   '_lam': '-LAM', '_plam': '+LAM'}
+
+    def correction(run):
+        if run.is_static:
+            return '\u2014'
+        tag = getattr(run, 'delay_tag', '')
+        text = corrections.get(tag.replace('_neg', ''), tag)
+        return text + (', sign -' if tag.endswith('_neg') else '')
+
+    def cell(i, run, key):
+        if key == 'type':
+            text = 'Static' if run.is_static else 'Delay scan'
+            return WARN.format(text) if mixed and run.is_static else text
+        if key == 'detector':
+            return str(getattr(run, 'DLD', getattr(run, 'detector', '')))
+        if key == 'electrons':
+            return f'{int(run.e_num):,}'
+        if key == 'kepe':
+            if np.ndim(run.KE) != 0:
+                return NO_DATA
+            text = f'{run.KE:g} / {run.PE:g}'
+            return WARN.format(text) if i in flagged_ke else text
+        if key == 'kerange':
+            return span(run.KE_min, run.KE_max,
+                        3 if config.file_type == 'MM' else 2)
+        if key == 'berange':
+            if not hasattr(run, 'BE_min') or missing(run, 'mono'):
+                return NO_DATA
+            return span(run.BE_min, run.BE_max)
+        if key == 'mono':
+            if mono[i] is None:
+                return NO_DATA
+            text = f'{mono[i]:.2f}'
+            return WARN.format(text) if i in flagged_mono else text
+        if key == 'delay':
+            return '\u2014' if run.is_static else span(run.delay_min,
+                                                        run.delay_max,
+                                                        unit=' ps')
+        if key == 'delaymean':
+            value = number(run.delay_mean)
+            return '\u2014' if run.is_static else (
+                NO_DATA if value is None else value + ' ps')
+        if key == 'correction':
+            return correction(run)
+        if key == 'macrob':
+            return f'{int(run.B_num):,}'
+        if key == 'microb':
+            return str(run.MB_num) if np.ndim(run.MB_num) == 0 else NO_DATA
+        if key == 'gmd':
+            value = number(run.GMD_mean)
+            return NO_DATA if missing(run, 'GMD') or value is None else value
+        if key == 'gmdrange':
+            return NO_DATA if missing(run, 'GMD') else span(run.GMD_min,
+                                                             run.GMD_max)
+        if key == 'diode':
+            if missing(run, 'diode'):
+                return NO_DATA
+            value = number(np.nanmean(run.diode), 3)
+            return NO_DATA if value is None else value
+        if key == 'file':
+            return re.split(r'[\\/]', str(run.file_full))[-1]
+        return ''
+
+    energy = 'TOF range' if config.file_type == 'MM' else 'KE range (eV)'
+    keys = [('Type', 'type')] + ([] if config.file_type == 'MM' else
+                                 [('Detector', 'detector')]) + [
+            ('Electrons', 'electrons'), ('KE / PE (eV)', 'kepe'),
+            (energy, 'kerange'), ('BE range (eV)', 'berange'),
+            ('Mono (eV)', 'mono'), ('Delay range', 'delay'),
+            ('Delay mean', 'delaymean'), ('Correction', 'correction'),
+            ('MacroB', 'macrob'), ('MicroB', 'microb'),
+            ('GMD mean', 'gmd'), ('GMD range', 'gmdrange'),
+            ('Diode', 'diode'), ('File', 'file')]
+    columns = []
+    for title, key in keys:
+        cells = []
+        for i, run in enumerate(runs):
+            try:
+                cells.append(cell(i, run, key))
+            except Exception:
+                cells.append(NO_DATA)
+        if any(c not in (NO_DATA, '\u2014') for c in cells):
+            columns.append((title, cells))
+    total = sum(int(run.e_num) for run in runs)
+    if len(names) > 6:
+        ordered = sorted(names, key=lambda n: [int(i) for i in
+                                               re.findall(r'\d+', n)] or [0])
+        run_list = f'{ordered[0]}\u2013{ordered[-1]}'
+    else:
+        run_list = ', '.join(names)
+    header = (f'[b]{len(runs)} run{"s" if len(runs) > 1 else ""} '
+              f'uploaded[/b]   {run_list}   \u00b7   '
+              f'{total/1e6:.1f} M electrons   \u00b7   {elapsed:.1f} s')
+
+    def plain(text):
+        return re.sub(r'\[/?[a-z][^\]]*\]', '', text)
+    lines = ['\t'.join(['Run'] + [title for title, cells in columns])]
+    for i, name in enumerate(names):
+        lines.append('\t'.join([name] + [plain(cells[i])
+                                          for title, cells in columns]))
+    text = '\n'.join([plain(header)] + [plain(t) for ok, t in checks]
+                     + [''] + lines)
+    return {'header': header, 'checks': checks, 'runs': names,
+            'columns': columns, 'text': text}
 
 
 class HoverHint(Label):
@@ -2438,6 +2728,7 @@ class MainApp(App):
             else:
                 self.DLD = 'DLD1Q'
             DLD = self.DLD
+            self.upload_started = monotonic()
             self.run_in_background(
                 self.upload_runs, 'Uploading runs...', 'Upload runs',
                 lambda: create_batch(file_dir, run_numbers, DLD=DLD),
@@ -2447,6 +2738,309 @@ class MainApp(App):
             self.upload_runs.text = "Upload runs"
 
     def show_run_info(self, batch):
+        self.batch = batch
+        self.needs_compute = False
+        try:
+            info = run_table(batch, monotonic() - getattr(
+                self, 'upload_started', monotonic()))
+        except Exception:
+            info = None
+        if info is None:
+            self.show_run_text(batch)
+            return
+        scale = font_scale()
+        size = config.kivy_font_size*scale
+        row_height = size*2.1
+        orange = '[color=ffa640]'
+
+        def label(text, color=config.kivy_color_white, font=None,
+                  background=None, width=None, height=None, halign='left'):
+            widget = Label(text=text, markup=True, color=color,
+                           font_name=config.kivy_font,
+                           font_size=font or config.kivy_font_size,
+                           halign=halign, valign='middle', padding=(10, 0))
+            widget.bind(size=lambda w, value: setattr(w, 'text_size',
+                                                      (value[0], None)))
+            if width is not None:
+                widget.size_hint = (None, None)
+                widget.size = (width, height or row_height)
+            if background is not None:
+                with widget.canvas.before:
+                    Color(*background)
+                    rect = Rectangle(pos=widget.pos, size=widget.size)
+                widget.bind(pos=lambda w, value: setattr(rect, 'pos', value),
+                            size=lambda w, value: setattr(rect, 'size',
+                                                          value))
+            return widget
+
+        def background(row):
+            if row < 0:
+                return (0.22, 0.22, 0.22, 1)
+            return (0.16, 0.16, 0.16, 1) if row % 2 == 0 else (0.13, 0.13,
+                                                                0.13, 1)
+
+        def width(texts):
+            longest = max(len(re.sub(r'\[/?[a-z][^\]]*\]', '', t))
+                          for t in texts)
+            return longest*size*0.55 + 30
+
+        root = BoxLayout(orientation='vertical', padding=18, spacing=10)
+        root.add_widget(label(info['header'], config.kivy_color_title,
+                              config.kivy_font_size_title))
+        checks = GridLayout(cols=3, spacing=12, size_hint_y=0.75)
+        for ok, text in info['checks']:
+            box = BoxLayout(spacing=8)
+            mark = label('OK' if ok else '!', (0.1, 0.1, 0.1, 1),
+                         config.kivy_font_size*0.8,
+                         (0.35, 0.85, 0.55, 1) if ok else (1, 0.65, 0.25, 1),
+                         halign='center')
+            mark.size_hint_x = 0.12
+            box.add_widget(mark)
+            box.add_widget(label(text, (0.35, 0.85, 0.55, 1) if ok
+                                 else (1, 0.65, 0.25, 1)))
+            checks.add_widget(box)
+        root.add_widget(checks)
+
+        names = info['runs']
+        name_width = width(['Run'] + names)
+        height = (row_height + 2)*(len(names) + 1)
+        frozen = GridLayout(cols=1, spacing=(0, 2), size_hint=(None, None),
+                            width=name_width, height=height)
+        frozen.add_widget(label('[b]Run[/b]', config.kivy_color_title,
+                                background=background(-1), width=name_width))
+        for row, (name, run) in enumerate(zip(names, batch.batch_list)):
+            button = Button(text=f'[u]{name}[/u]', markup=True,
+                            font_name=config.kivy_font,
+                            font_size=config.kivy_font_size,
+                            background_normal='',
+                            background_color=background(row),
+                            size_hint=(None, None),
+                            size=(name_width, row_height))
+            button.bind(on_press=lambda w, run=run, name=name:
+                        self.show_run_details(name, run))
+            frozen.add_widget(button)
+        columns = info['columns']
+        widths = [width([title] + cells) for title, cells in columns]
+        table = GridLayout(cols=len(columns), spacing=(0, 2),
+                           size_hint=(None, None), width=sum(widths),
+                           height=height)
+        for (title, cells), column_width in zip(columns, widths):
+            table.add_widget(label(f'[b]{title}[/b]', config.kivy_color_title,
+                                   background=background(-1),
+                                   width=column_width))
+        for row in range(len(names)):
+            for (title, cells), column_width in zip(columns, widths):
+                table.add_widget(label(cells[row], background=background(row),
+                                       width=column_width))
+        bar = 14
+        table_box = BoxLayout(orientation='vertical', size_hint=(None, None),
+                              width=table.width, height=height + bar)
+        table_box.add_widget(table)
+        table_box.add_widget(Widget(size_hint=(None, None), height=bar))
+        frozen_box = BoxLayout(orientation='vertical', size_hint=(None, None),
+                               width=name_width, height=height + bar)
+        frozen_box.add_widget(frozen)
+        frozen_box.add_widget(Widget(size_hint=(None, None), height=bar))
+        scroll = ScrollView(bar_width=10, bar_color=(0, 1, 0.81, 0.9),
+                            bar_inactive_color=(0, 1, 0.81, 0.5),
+                            scroll_type=['bars', 'content'])
+        scroll.add_widget(table_box)
+        frozen_scroll = ScrollView(do_scroll_x=False, do_scroll_y=False,
+                                   bar_width=0, size_hint_x=None,
+                                   width=name_width)
+        frozen_scroll.add_widget(frozen_box)
+        scroll.bind(scroll_y=lambda w, value: setattr(frozen_scroll,
+                                                      'scroll_y', value))
+        line = BoxLayout(size_hint_y=4)
+        line.add_widget(frozen_scroll)
+        line.add_widget(scroll)
+        root.add_widget(line)
+        root.add_widget(label('Scroll the table for more runs and columns'
+                              ' \u00b7 click a run for its full details.',
+                              (0.6, 0.6, 0.6, 1),
+                              config.kivy_font_size*0.85))
+        buttons = BoxLayout(size_hint_y=0.7, spacing=12)
+        close = Button(text='Close', bold=True,
+                       background_color=config.kivy_color_button,
+                       font_name=config.kivy_font,
+                       font_size=config.kivy_font_size_title,
+                       color=config.kivy_color_white, size_hint_x=0.75)
+        copy = Button(text='Copy', bold=True,
+                      background_color=config.kivy_color_button,
+                      font_name=config.kivy_font,
+                      font_size=config.kivy_font_size_title,
+                      color=config.kivy_color_white, size_hint_x=0.25)
+
+        def copy_table(instance):
+            Clipboard.copy(info['text'])
+            copy.text = 'Copied'
+            Clock.schedule_once(lambda dt: setattr(copy, 'text', 'Copy'), 2)
+
+        copy.bind(on_press=copy_table)
+        buttons.add_widget(close)
+        buttons.add_widget(copy)
+        root.add_widget(buttons)
+        popup = Popup(title='Run info', content=root, size_hint=(0.85, 0.72),
+                      title_font=config.kivy_font,
+                      title_size=config.kivy_font_size_title)
+        close.bind(on_press=popup.dismiss)
+        popup.open()
+
+    def show_run_details(self, name, run):
+        sections = run_details(run)
+        if sections is None:
+            sections = [('Details', [(line, '') for line in
+                                     str(getattr(run, 'info', '')).split('\n')])]
+        size = config.kivy_font_size*font_scale()
+        row_height = size*1.9
+
+        def label(text, color=config.kivy_color_white, font=None,
+                  halign='left', bold=False):
+            widget = Label(text=text, markup=True, color=color, bold=bold,
+                           font_name=config.kivy_font,
+                           font_size=font or config.kivy_font_size,
+                           halign=halign, valign='middle', padding=(10, 0),
+                           size_hint_y=None, height=row_height)
+            widget.bind(size=lambda w, value: setattr(w, 'text_size',
+                                                      (value[0], None)))
+            widget.bind(texture_size=lambda w, value: setattr(
+                w, 'height', max(row_height, value[1] + size*0.6)))
+            return widget
+
+        def cell(text, width, row, color=config.kivy_color_white):
+            widget = Label(text=text, markup=True, color=color,
+                           font_name=config.kivy_font,
+                           font_size=config.kivy_font_size, halign='left',
+                           valign='middle', padding=(10, 0),
+                           size_hint=(None, None),
+                           size=(width, row_height))
+            widget.text_size = widget.size
+            shade = (0.22, 0.22, 0.22, 1) if row < 0 else (
+                (0.16, 0.16, 0.16, 1) if row % 2 == 0 else (0.13, 0.13, 0.13, 1))
+            with widget.canvas.before:
+                Color(*shade)
+                rect = Rectangle(pos=widget.pos, size=widget.size)
+            widget.bind(pos=lambda w, value: setattr(rect, 'pos', value))
+            return widget
+
+        def make_card(title, rows):
+            card = GridLayout(cols=2, spacing=(0, 2), size_hint_y=None,
+                              padding=(6, 6, 6, 10))
+            card.bind(minimum_height=card.setter('height'))
+            with card.canvas.before:
+                Color(0.2, 0.2, 0.2, 1)
+                rect = Rectangle(pos=card.pos, size=card.size)
+            card.bind(pos=lambda w, value: setattr(rect, 'pos', value),
+                      size=lambda w, value: setattr(rect, 'size', value))
+            card.add_widget(label(f'[b]{title}[/b]', config.kivy_color_title,
+                                  config.kivy_font_size_title*0.9))
+            card.add_widget(label(''))
+            for key, value in rows:
+                card.add_widget(label(key, (0.7, 0.7, 0.7, 1)))
+                card.add_widget(label(value))
+            return card
+
+        columns = [GridLayout(cols=1, spacing=14, size_hint_y=None)
+                   for i in range(2)]
+        for column in columns:
+            column.bind(minimum_height=column.setter('height'))
+        heights = [0, 0]
+        for title, rows in sections:
+            k = heights.index(min(heights))
+            columns[k].add_widget(make_card(title, rows))
+            heights[k] += len(rows) + 2
+        grid = BoxLayout(spacing=14, size_hint_y=None)
+
+        def fit(*args):
+            grid.height = max(column.height for column in columns)
+            for column in columns:
+                column.y = grid.top - column.height
+
+        for column in columns:
+            holder = RelativeLayout()
+            holder.add_widget(column)
+            holder.bind(size=lambda w, value, c=column: setattr(c, 'width',
+                                                                 value[0]))
+            column.bind(height=lambda w, value, h=holder: setattr(
+                w, 'y', h.height - value))
+            holder.bind(height=lambda w, value, c=column: setattr(
+                c, 'y', value - c.height))
+            column.bind(height=fit)
+            grid.add_widget(holder)
+        scroll = ScrollView(bar_width=10, bar_color=(0, 1, 0.81, 0.9),
+                            bar_inactive_color=(0, 1, 0.81, 0.5),
+                            scroll_type=['bars', 'content'], size_hint_y=9)
+        scroll.add_widget(grid)
+        content = BoxLayout(orientation='vertical', padding=18, spacing=12)
+        content.add_widget(scroll)
+        head = data_preview(run)
+        if head is not None:
+            titles, rows = head
+            scroll.size_hint_y = 6
+            content.add_widget(Label(
+                text=f'[b]Data preview[/b]  [color=999999](first {len(rows)} '
+                     f'rows of {int(run.e_num):,})[/color]',
+                markup=True, font_name=config.kivy_font,
+                font_size=config.kivy_font_size_title*0.9,
+                color=config.kivy_color_title, halign='left',
+                valign='middle', size_hint_y=0.7,
+                text_size=(None, None)))
+            content.children[0].bind(size=lambda w, value: setattr(
+                w, 'text_size', value))
+            widths = [max(len(t) for t in [title] + [row[k] for row in rows])
+                      * size*0.55 + 30 for k, title in enumerate(titles)]
+            table = GridLayout(cols=len(titles), spacing=(0, 2),
+                               size_hint=(None, None), width=sum(widths),
+                               height=(row_height + 2)*(len(rows) + 1) + 14)
+            for k, title in enumerate(titles):
+                table.add_widget(cell(f'[b]{title}[/b]', widths[k], -1,
+                                      config.kivy_color_title))
+            for r, row in enumerate(rows):
+                for k, value in enumerate(row):
+                    table.add_widget(cell(value, widths[k], r))
+            preview = ScrollView(bar_width=10, bar_color=(0, 1, 0.81, 0.9),
+                                 bar_inactive_color=(0, 1, 0.81, 0.5),
+                                 scroll_type=['bars', 'content'],
+                                 size_hint_y=5)
+            preview.add_widget(table)
+            content.add_widget(preview)
+        buttons = BoxLayout(spacing=12)
+        close = Button(text='Close', bold=True,
+                       background_color=config.kivy_color_button,
+                       font_name=config.kivy_font,
+                       font_size=config.kivy_font_size_title,
+                       color=config.kivy_color_white, size_hint_x=0.75)
+        copy = Button(text='Copy', bold=True,
+                      background_color=config.kivy_color_button,
+                      font_name=config.kivy_font,
+                      font_size=config.kivy_font_size_title,
+                      color=config.kivy_color_white, size_hint_x=0.25)
+
+        def copy_details(instance):
+            lines = [f'Run {name}']
+            for title, rows in sections:
+                lines += ['', title] + [f'{key}\t{plain_text(value)}'
+                                        for key, value in rows]
+            preview = data_preview(run)
+            if preview is not None:
+                lines += ['', 'Data preview', '\t'.join(preview[0])]
+                lines += ['\t'.join(plain_text(v) for v in row)
+                          for row in preview[1]]
+            Clipboard.copy('\n'.join(lines))
+            copy.text = 'Copied'
+            Clock.schedule_once(lambda dt: setattr(copy, 'text', 'Copy'), 2)
+
+        copy.bind(on_press=copy_details)
+        buttons.add_widget(close)
+        buttons.add_widget(copy)
+        content.add_widget(buttons)
+        popup = Popup(title=f'Run {name}', content=content,
+                      size_hint=(0.8, 0.9), title_font=config.kivy_font,
+                      title_size=config.kivy_font_size_title)
+        close.bind(on_press=popup.dismiss)
+        popup.open()
+
+    def show_run_text(self, batch):
         Popup_run_info = BoxLayout(orientation='vertical', spacing=1)
         Popup_output = batch.short_info + batch.full_info
         length = Popup_output.count('\n')/7

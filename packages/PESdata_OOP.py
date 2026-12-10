@@ -1521,6 +1521,7 @@ class read_file_WESPE:
                 self.file_full = self.file_full.replace(self.run_num,
                                                         self.run_num[:-1])
                 self.run_num = self.run_num[:-1]
+                self.static_marker = True
                 self.is_static = True
             else:
                 self.file_full = file_full
@@ -1613,11 +1614,13 @@ class read_file_WESPE:
                 self.file_full = self.file_full.replace(self.run_num,
                                                         self.run_num[:-1])
                 self.run_num = self.run_num[:-1]
+                self.static_marker = True
                 self.is_static = True
             else:
                 self.is_static = False
 
             f = read_parquet(self.file_full, engine='fastparquet')
+            self.data_head = f.head(20).copy()
             self.file_folder = self.file_full.split(os.sep)[:-1]
             self.file_folder = f'{os.sep}'.join(self.file_folder)
 
@@ -2587,11 +2590,13 @@ class read_file_MM(create_batch_WESPE):
             self.file_full = self.file_full.replace(self.run_num,
                                                     self.run_num[:-1])
             self.run_num = self.run_num[:-1]
+            self.static_marker = True
             self.is_static = True
         else:
             self.is_static = False
 
         f = read_parquet(self.file_full, engine='fastparquet')
+        self.data_head = f.head(20).copy()
 
         # print(f.keys())
 
