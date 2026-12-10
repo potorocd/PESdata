@@ -35,6 +35,7 @@ from kivy.core.window import Window
 from kivy.core.image import Image as CoreImage
 from kivy.graphics import Color, Rectangle, Triangle, Line, Ellipse
 from kivy.clock import Clock
+from kivy.base import ExceptionHandler, ExceptionManager
 from kivy.utils import get_color_from_hex
 from weakref import WeakKeyDictionary
 import threading
@@ -51,7 +52,7 @@ from types import SimpleNamespace
 import matplotlib.pyplot as plt
 from sys import exc_info
 import sys
-from traceback import extract_tb
+from traceback import extract_tb, format_exception
 
 dir_path = os.path.dirname(os.path.realpath(__file__))
 os.chdir(dir_path)
@@ -232,6 +233,95 @@ def report_error(text, err):
     print(err)
     print('Traceback:')
     print(extract_tb(err.__traceback__))
+    details = ''.join(format_exception(type(err), err, err.__traceback__))
+    message = f'{type(err).__name__}: {err}' if str(err) else type(err).__name__
+    Clock.schedule_once(lambda dt: show_error(text, message, details))
+
+
+_open_errors = set()
+
+
+def show_error(text, message, details):
+    key = (text, message)
+    if key in _open_errors:
+        return
+    _open_errors.add(key)
+    size = config.kivy_font_size
+
+    def label(value, color=config.kivy_color_white, font=size, bold=False):
+        widget = Label(text=value, color=color, bold=bold,
+                       font_name=config.kivy_font, font_size=font,
+                       halign='left', valign='top', size_hint_y=None)
+        widget.bind(width=lambda w, width: setattr(w, 'text_size',
+                                                   (width, None)),
+                    texture_size=lambda w, value: setattr(w, 'height',
+                                                          value[1]))
+        return widget
+
+    def button(value, width):
+        return Button(text=value, bold=True,
+                      background_color=config.kivy_color_button,
+                      font_name=config.kivy_font,
+                      font_size=config.kivy_font_size_title,
+                      color=config.kivy_color_white, size_hint=(width, 1))
+
+    body = GridLayout(cols=1, spacing=14, size_hint_y=None, padding=(4, 4))
+    body.bind(minimum_height=body.setter('height'))
+    body.add_widget(label(text, config.kivy_color_title,
+                          config.kivy_font_size_title, True))
+    body.add_widget(label(message, (1, 0.65, 0.25, 1)))
+    trace = label(details, (0.75, 0.75, 0.75, 1), size*0.8)
+    scroll = ScrollView(bar_width=10, bar_color=(0, 1, 0.81, 0.9),
+                        bar_inactive_color=(0, 1, 0.81, 0.5),
+                        scroll_type=['bars', 'content'])
+    scroll.add_widget(body)
+    content = BoxLayout(orientation='vertical', padding=18, spacing=12)
+    content.add_widget(scroll)
+    row = BoxLayout(spacing=12, size_hint_y=None,
+                    height=config.kivy_font_size_title*font_scale()*2.2)
+    close = button('Close', 0.5)
+    more = button('Details', 0.25)
+    copy = button('Copy', 0.25)
+    row.add_widget(close)
+    row.add_widget(more)
+    row.add_widget(copy)
+    content.add_widget(row)
+    popup = Popup(title='Something went wrong', content=content,
+                  size_hint=(0.6, 0.5), title_font=config.kivy_font,
+                  title_size=config.kivy_font_size_title)
+
+    def toggle(instance):
+        if trace.parent is None:
+            body.add_widget(trace)
+            more.text = 'Hide'
+            popup.size_hint = (0.8, 0.8)
+        else:
+            body.remove_widget(trace)
+            more.text = 'Details'
+            popup.size_hint = (0.6, 0.5)
+
+    def copy_text(instance):
+        Clipboard.copy(f'{text}\n{message}\n\n{details}')
+        copy.text = 'Copied'
+        Clock.schedule_once(lambda dt: setattr(copy, 'text', 'Copy'), 2)
+
+    more.bind(on_press=toggle)
+    copy.bind(on_press=copy_text)
+    close.bind(on_press=popup.dismiss)
+    popup.bind(on_dismiss=lambda *args: _open_errors.discard(key))
+    popup.open()
+
+
+class ErrorHandler(ExceptionHandler):
+    def handle_exception(self, inst):
+        if isinstance(inst, (KeyboardInterrupt, SystemExit)):
+            return ExceptionManager.RAISE
+        try:
+            report_error('Unexpected error. PESdata keeps running, '
+                         'but the last action may not have finished.', inst)
+        except Exception:
+            return ExceptionManager.RAISE
+        return ExceptionManager.PASS
 
 
 def run_sort_key(name):
@@ -815,6 +905,7 @@ def format_spinner(value, values, light=False):
 
 class MainApp(App):
     def build(self):
+        ExceptionManager.add_handler(ErrorHandler())
         # returns a window object with all it's widgets
         self.title = 'PESdata'
         self.window = BoxLayout(orientation='vertical',
@@ -3379,10 +3470,7 @@ class MainApp(App):
             with open('packages/config.json', 'w') as json_file:
                 json.dump(self.config, json_file)
         except Exception as err:
-            print('Error message:')
-            print(err)
-            print('Traceback:')
-            print(extract_tb(exc_info()[-1]))
+            report_error('Unable to create the visualization!', err)
             self.create_plot.text = "Create visualization"
 
     def callback_4_0(self, instance):
@@ -3558,10 +3646,7 @@ class MainApp(App):
             with open('packages/config.json', 'w') as json_file:
                 json.dump(self.config, json_file)
         except Exception as err:
-            print('Error message:')
-            print(err)
-            print('Traceback:')
-            print(extract_tb(exc_info()[-1]))
+            report_error('Unable to make the slices!', err)
             self.create_cut_plot.text = "Make slices"
 
     def callback_5_0(self, instance):
@@ -3705,10 +3790,7 @@ class MainApp(App):
 
             self.create_cut_fit_plot.text = "Fit"
         except Exception as err:
-            print('Error message:')
-            print(err)
-            print('Traceback:')
-            print(extract_tb(exc_info()[-1]))
+            report_error('The fit did not work!', err)
             self.create_cut_fit_plot.text = "Fit"
 
     def fit_type_callback(self, instance, value):
@@ -3765,10 +3847,7 @@ class MainApp(App):
         try:
             self.cut.save_cut_dat()
         except Exception as err:
-            print('Error message:')
-            print(err)
-            print('Traceback:')
-            print(extract_tb(exc_info()[-1]))
+            report_error('Unable to save the slices!', err)
 
     def settings_popup_callback(self, instance):
         with open('packages/config.json', 'r') as json_file:
@@ -4415,6 +4494,13 @@ class MainApp(App):
         popupWindow.open()
 
     def callback_save_settings(self, instance):
+        try:
+            self.save_settings(instance)
+        except ValueError as err:
+            report_error('Settings were not saved. Please check the numbers '
+                         '(use a dot as decimal separator, e.g. 20.5).', err)
+
+    def save_settings(self, instance):
         self.config['kivy_font_size'] = float(self.kivy_font_size_value.text)
         self.config['kivy_font_size_title'] = float(self.kivy_font_size_title_value.text)
         self.config['font_family'] = self.font_family_value.text
