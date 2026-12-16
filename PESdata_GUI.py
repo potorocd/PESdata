@@ -30,6 +30,8 @@ from kivy.uix.gridlayout import GridLayout
 from kivy.uix.spinner import Spinner, SpinnerOption
 from kivy.uix.relativelayout import RelativeLayout
 from kivy.uix.widget import Widget
+from kivy.uix.image import Image
+from kivy.uix.checkbox import CheckBox
 from kivy.core.clipboard import Clipboard
 from kivy.core.window import Window
 from kivy.core.image import Image as CoreImage
@@ -60,6 +62,8 @@ os.chdir(dir_path)
 from packages.PESdata_OOP import map_cut
 from packages.PESdata_OOP import plot_files
 from packages.PESdata_OOP import slice_dragger
+from packages.PESdata_OOP import tof_energy, fit_tof_calibration
+from packages.PESdata_OOP import read_bias, read_tof_positions
 from packages import updater
 
 # Loading configs from json file.
@@ -917,6 +921,107 @@ def read_config():
         return json.load(json_file)
 
 
+CALIB_FILE = os.path.join('packages', 'energy_calibrations.json')
+CALIB_DEFAULTS = {'points': [['', ''], ['', ''], ['', '']],
+                  'ref_be': '', 'ref_bias': '',
+                  'binwidth': '6.875e-12', 'binning': '0', 'sign': '-1',
+                  'init_energy_offset': '120',
+                  'init_tof_distance': '0.924466',
+                  'init_time_offset': '4.35308e-07',
+                  'peak2': False, 'peak2_offset': '3.7',
+                  'result': None}
+CALIB_ADVANCED = [('binwidth', 'Binwidth (s)'), ('binning', 'Binning'),
+                  ('sign', 'Sign (-1 BE, 1 KE)'),
+                  ('init_energy_offset', 'Start energy offset (eV)'),
+                  ('init_tof_distance', 'Start TOF distance (m)'),
+                  ('init_time_offset', 'Start time offset (s)')]
+
+
+def read_calibrations():
+    try:
+        with open(CALIB_FILE, 'r') as json_file:
+            store = json.load(json_file)
+    except (OSError, ValueError):
+        store = {}
+        old = read_config().get('tof_calibration')
+        if isinstance(old, dict):
+            store = {'active': 'Calibration 1',
+                     'enabled': bool(old.pop('enabled', False)),
+                     'calibrations': {'Calibration 1': old}}
+    if not isinstance(store.get('calibrations'), dict):
+        store['calibrations'] = {}
+    if not store['calibrations']:
+        store['calibrations']['Calibration 1'] = dict(CALIB_DEFAULTS)
+    if store.get('active') not in store['calibrations']:
+        store['active'] = next(iter(store['calibrations']))
+    store['enabled'] = bool(store.get('enabled', False))
+    return store
+
+
+def write_calibrations(store):
+    with open(CALIB_FILE, 'w') as json_file:
+        json.dump(store, json_file, indent=1)
+
+
+def calibration_entry(store, name):
+    cal = dict(CALIB_DEFAULTS)
+    cal.update(store['calibrations'].get(name) or {})
+    return cal
+
+
+def new_calibration_name(store, base='Calibration'):
+    n = 1
+    while f'{base} {n}' in store['calibrations']:
+        n += 1
+    return f'{base} {n}'
+
+
+def active_calibration():
+    store = read_calibrations()
+    cal = calibration_entry(store, store['active'])
+    if not store['enabled'] or not cal.get('result'):
+        return None
+    try:
+        params = {name: float(cal['result'][name]['value'])
+                  for name in ['energy_offset', 'tof_distance',
+                               'time_offset']}
+        params.update(binwidth=float(cal['binwidth']),
+                      binning=int(float(cal['binning'])),
+                      sign=float(cal['sign']))
+    except (KeyError, TypeError, ValueError):
+        return None
+    return params
+
+
+def calibration_text(cal):
+    result = cal.get('result') or {}
+    lines = [f"name: {cal.get('name', '')}"] if cal.get('name') else []
+    for name in ['energy_offset', 'tof_distance', 'time_offset']:
+        if name in result:
+            err = result[name]['stderr']
+            err = '' if err is None else f' +/- {err:.8g}'
+            lines.append(f"{name}: {result[name]['value']:.8g}{err}")
+    if 'max_dev' in result:
+        lines.append(f"max_deviation: {result['max_dev']*1000:.1f} meV")
+    lines.append(f"reference: {cal.get('ref_be')} eV at "
+                 f"{cal.get('ref_bias')} V")
+    lines.append(f"binwidth: {cal.get('binwidth')}, binning: "
+                 f"{cal.get('binning')}, sign: {cal.get('sign')}")
+    peak2 = bool(cal.get('peak2'))
+    if peak2:
+        lines.append(f"second peak: reference + {cal.get('peak2_offset')} eV")
+        lines.append('bias (V), TOF 1 (bins), TOF 2 (bins):')
+    else:
+        lines.append('bias (V), TOF (bins):')
+    for point in cal.get('points', []):
+        point = (list(point) + ['', ''])[:3]
+        if str(point[0]).strip():
+            lines.append(', '.join(str(i) for i in
+                                   (point if peak2 else point[:2])
+                                   if str(i).strip()))
+    return '\n'.join(lines)
+
+
 def dif_key(file_type, t0=True):
     return f'dif_below_{file_type}' if t0 else f'dif_above_{file_type}'
 
@@ -1193,6 +1298,38 @@ class MainApp(App):
             self.run_numbers_input.size_hint = (0.8, 0.8)
         else:
             self.run_numbers_input.size_hint = (1, 0.8)
+        self.calib_btn = Button(text='', size_hint=(None, 0.8),
+                                pos_hint={"center_x": 0.5, "center_y": 0.49},
+                                background_color=config.kivy_color_button)
+        with self.calib_btn.canvas.after:
+            Color(1, 1, 1, 1)
+            calib_lines = [Line(width=1.5, cap='round') for i in range(3)]
+            calib_knobs = [Ellipse() for i in range(3)]
+            self.calib_dot_color = Color(1, 0.82, 0.3, 0)
+            calib_dot = Ellipse()
+
+        def place_calib(*args):
+            button = self.calib_btn
+            button.width = button.height
+            size = button.height*0.5
+            x0 = button.center_x - size/2
+            knob = size*0.28
+            for i, at in enumerate([0.75, 0.3, 0.55]):
+                y = button.center_y + size*(0.35 - 0.35*i)
+                calib_lines[i].points = [x0, y, x0 + size, y]
+                calib_knobs[i].size = (knob, knob)
+                calib_knobs[i].pos = (x0 + size*at - knob/2, y - knob/2)
+            dot = button.height*0.2
+            calib_dot.size = (dot, dot)
+            calib_dot.pos = (button.right - dot*1.4, button.top - dot*1.4)
+
+        self.calib_btn.bind(pos=place_calib, size=place_calib,
+                            on_release=lambda *a: self.show_calibration())
+        self.calib_gap = Widget(size_hint=(None, 1), width=8)
+        self.calib_pad = Widget(size_hint=(None, 1))
+        self.calib_btn.bind(width=lambda w, v: setattr(self.calib_pad,
+                                                       'width', v + 8))
+        self.update_calib_button(config.file_type)
         '''UPLOAD RUNS BUTTON'''
         self.upload_runs = Button(
                           text="Upload runs",
@@ -2391,6 +2528,8 @@ class MainApp(App):
                   'Dim Y step': 'Bin size along Y, e.g. 0.1\n'
                                 '0.001 = one pixel or TOF unit'}
         hints = {
+            self.calib_btn: 'Energy calibration (TOF to binding energy)\n'
+                            'The yellow dot shows that it is applied',
             self.directory_input: 'Folder with the run files\n'
                                   'Click the folder icon to browse',
             self.run_numbers_input: 'Run numbers separated by commas, '
@@ -2550,6 +2689,679 @@ class MainApp(App):
         if button is not None:
             button.text = text
         return True
+
+    def update_calib_button(self, file_type):
+        for box, widgets in [(self.box1, [self.calib_pad]),
+                             (self.box2, [self.calib_gap, self.calib_btn])]:
+            for widget in widgets:
+                if widget.parent is box:
+                    box.remove_widget(widget)
+        if file_type == 'MM':
+            self.box1.add_widget(self.calib_pad)
+            self.box2.add_widget(self.calib_gap)
+            self.box2.add_widget(self.calib_btn)
+        self.update_calib_dot()
+
+    def update_calib_dot(self):
+        self.calib_dot_color.a = 1 if active_calibration() else 0
+
+    def show_calibration(self):
+        store = read_calibrations()
+        current = [store['active']]
+        cal = calibration_entry(store, current[0])
+        cal['error'] = None
+        scale = font_scale()
+        fs = config.kivy_font_size
+        rh = fs*1.75*scale
+        grey = (0.75, 0.75, 0.75, 1)
+        font = config.kivy_font
+        rows = []
+        pending = []
+        building = True
+
+        def shade(widget, rgba):
+            with widget.canvas.before:
+                color = Color(*rgba)
+                rect = Rectangle(pos=widget.pos, size=widget.size)
+            widget.bind(pos=lambda w, v: setattr(rect, 'pos', v),
+                        size=lambda w, v: setattr(rect, 'size', v))
+            widget.shade_color = color
+            return widget
+
+        def label(text, color=config.kivy_color_white, halign='center',
+                  **kw):
+            kw.setdefault('font_size', fs)
+            widget = Label(text=text, color=color, markup=True,
+                           font_name=font, halign=halign, valign='middle',
+                           **kw)
+            widget.bind(size=lambda w, v: setattr(w, 'text_size', v))
+            return widget
+
+        def field(text, width=1):
+            widget = TextInput(text=str(text), multiline=False,
+                               font_name=font, font_size=fs,
+                               size_hint_x=width, write_tab=False)
+            widget.bind(text=lambda *a: changed())
+            return widget
+
+        def button(text, callback, color=config.kivy_color_button, **kw):
+            widget = Button(text=text, bold=True, font_name=font,
+                            font_size=kw.pop('font_size', fs),
+                            background_color=color, **kw)
+            widget.bind(on_release=lambda *a: callback())
+            return widget
+
+        def title(text):
+            return label(f'[b]{text}[/b]', config.kivy_color_title, 'left',
+                         size_hint_y=None, height=rh*0.9)
+
+        def number(text):
+            try:
+                return float(str(text).strip())
+            except ValueError:
+                return None
+
+        root = BoxLayout(orientation='vertical', spacing=12, padding=6)
+        body = BoxLayout(spacing=16)
+        left = BoxLayout(orientation='vertical', spacing=10, size_hint_x=0.5)
+
+        select_row = BoxLayout(size_hint_y=None, height=rh, spacing=8)
+        selector = format_spinner(current[0], list(store['calibrations']))
+        selector.size_hint = (0.4, 1)
+        selector.font_size = fs
+        name_field = TextInput(text=current[0], multiline=False,
+                               font_name=font, font_size=fs,
+                               size_hint_x=0.32, write_tab=False)
+        select_row.add_widget(selector)
+        select_row.add_widget(name_field)
+        left.add_widget(select_row)
+
+        card = shade(BoxLayout(orientation='vertical', padding=8, spacing=6),
+                     (0.2, 0.2, 0.2, 1))
+        card.add_widget(title('Calibration points'))
+        head = GridLayout(cols=4, size_hint_y=None, height=rh, spacing=4)
+        card.add_widget(head)
+        grid = GridLayout(cols=4, size_hint_y=None, spacing=4,
+                          row_default_height=rh, row_force_default=True)
+        grid.bind(minimum_height=grid.setter('height'))
+        scroll = ScrollView(do_scroll_x=False)
+        scroll.add_widget(grid)
+        card.add_widget(scroll)
+
+        def columns():
+            if peak2_btn.state == 'down':
+                return [('bias', 'Bias (V)', 0.21), ('tof', 'TOF 1 (bins)', 0.22),
+                        ('tof2', 'TOF 2 (bins)', 0.22),
+                        ('be', 'Expected BE (eV)', 0.27), ('remove', '', 0.08)]
+            return [('bias', 'Bias (V)', 0.3), ('tof', 'TOF (bins)', 0.3),
+                    ('be', 'Expected BE (eV)', 0.32), ('remove', '', 0.08)]
+
+        def relayout():
+            cols = columns()
+            head.clear_widgets()
+            head.cols = grid.cols = len(cols)
+            for key, text, width in cols:
+                head.add_widget(shade(label(f'[b]{text}[/b]', grey,
+                                            size_hint_x=width),
+                                      (0.26, 0.26, 0.26, 1)))
+            grid.clear_widgets()
+            for row in rows:
+                for key, text, width in cols:
+                    row[key].size_hint_x = width
+                    grid.add_widget(row[key])
+
+        def add_row(bias='', tof='', tof2=''):
+            row = {'bias': field(bias, 0.3), 'tof': field(tof, 0.3),
+                   'tof2': field(tof2, 0.22),
+                   'be': shade(label('', size_hint_x=0.32),
+                               (0.16, 0.16, 0.16, 1))}
+            row['remove'] = button('-', lambda: remove_row(row),
+                                   (0.75, 0.25, 0.25, 1), size_hint_x=0.08,
+                                   font_size=config.kivy_font_size_title)
+            for key, text, width in columns():
+                row[key].size_hint_x = width
+                grid.add_widget(row[key])
+            rows.append(row)
+            changed()
+
+        def remove_row(row):
+            for key in ['bias', 'tof', 'tof2', 'be', 'remove']:
+                grid.remove_widget(row[key])
+            rows.remove(row)
+            changed()
+
+        add_box = BoxLayout(size_hint_y=None, height=rh, spacing=8)
+        add_box.add_widget(button('+  Add point', add_row, size_hint_x=0.6))
+        add_box.add_widget(button('Import .dat', lambda: import_dat(),
+                                  size_hint_x=0.4))
+        card.add_widget(add_box)
+        left.add_widget(card)
+
+        ref_card = shade(BoxLayout(orientation='vertical', size_hint_y=None,
+                                   height=rh*2.9 + 28, padding=8, spacing=6),
+                         (0.2, 0.2, 0.2, 1))
+        ref_card.add_widget(title('Reference peak'))
+        ref_row = BoxLayout(size_hint_y=None, height=rh, spacing=8)
+        ref_be = field(cal.get('ref_be', ''), 0.25)
+        ref_bias = field(cal.get('ref_bias', ''), 0.25)
+        for widget in [label('BE', grey, size_hint_x=0.1), ref_be,
+                       label('eV', size_hint_x=0.1),
+                       label('at bias', grey, size_hint_x=0.2), ref_bias,
+                       label('V', size_hint_x=0.1)]:
+            ref_row.add_widget(widget)
+        ref_card.add_widget(ref_row)
+        peak2_row = BoxLayout(size_hint_y=None, height=rh, spacing=8)
+        peak2_btn = ToggleButton(text='2nd peak', font_name=font,
+                                 font_size=fs, size_hint_x=0.35,
+                                 state='down' if cal.get('peak2')
+                                 else 'normal')
+        add_state_circle(peak2_btn)
+        peak2_offset = field(cal.get('peak2_offset', '3.7'), 0.25)
+        for widget in [peak2_btn,
+                       label('at reference +', grey, size_hint_x=0.3),
+                       peak2_offset, label('eV', size_hint_x=0.1)]:
+            peak2_row.add_widget(widget)
+        ref_card.add_widget(peak2_row)
+        left.add_widget(ref_card)
+
+        def toggle_peak2(*args):
+            relayout()
+            changed()
+
+        peak2_btn.bind(state=toggle_peak2)
+
+        advanced = {key: field(cal.get(key, CALIB_DEFAULTS[key]), 0.45)
+                    for key, name in CALIB_ADVANCED}
+        adv_box = shade(BoxLayout(orientation='vertical', padding=8,
+                                  spacing=6), (0.2, 0.2, 0.2, 1))
+        adv_box.add_widget(title('Advanced settings'))
+        adv_grid = GridLayout(cols=2, spacing=(8, 4), size_hint_y=None,
+                              row_default_height=rh, row_force_default=True,
+                              height=len(CALIB_ADVANCED)*(rh + 4))
+        for key, name in CALIB_ADVANCED:
+            adv_grid.add_widget(label(name, grey, 'left', size_hint_x=0.55))
+            adv_grid.add_widget(advanced[key])
+        adv_box.add_widget(adv_grid)
+        adv_box.add_widget(Widget())
+
+        def adv_text():
+            arrow = 'v' if adv_box.parent else '>'
+            return (f"Advanced:  binwidth {advanced['binwidth'].text},  "
+                    f"binning {advanced['binning'].text},  "
+                    f"sign {advanced['sign'].text}   [b]{arrow}[/b]")
+
+        def toggle_advanced():
+            old, new = (adv_box, card) if adv_box.parent else (card, adv_box)
+            left.remove_widget(old)
+            left.add_widget(new, index=len(left.children))
+            adv_toggle.text = adv_text()
+
+        adv_toggle = Button(text='', markup=True, font_name=font,
+                            font_size=fs*0.9, size_hint_y=None, height=rh)
+        adv_toggle.bind(on_release=lambda *a: toggle_advanced())
+        left.add_widget(adv_toggle)
+
+        right = BoxLayout(orientation='vertical', spacing=10, size_hint_x=0.5)
+        plot_box = shade(BoxLayout(padding=6), (1, 1, 1, 1))
+        plot_image = Image()
+        if 'fit_mode' in plot_image.properties():
+            plot_image.fit_mode = 'contain'
+        else:
+            plot_image.allow_stretch = True
+        plot_box.add_widget(plot_image)
+        right.add_widget(plot_box)
+        result_card = shade(BoxLayout(orientation='vertical',
+                                      size_hint_y=None, height=rh*5.6,
+                                      padding=8, spacing=4),
+                            (0.2, 0.2, 0.2, 1))
+        result_top = BoxLayout(size_hint_y=None, height=rh*0.9)
+        result_top.add_widget(title('Fit result'))
+
+        def copy_result():
+            Clipboard.copy(calibration_text(state()))
+            copy_btn.text = 'Copied'
+            Clock.schedule_once(lambda dt: setattr(copy_btn, 'text', 'Copy'),
+                                1.5)
+
+        copy_btn = button('Copy', copy_result, size_hint=(None, None),
+                          width=rh*2.7, height=rh*0.85,
+                          pos_hint={'center_y': 0.5}, font_size=fs*0.9)
+        result_top.add_widget(copy_btn)
+        result_card.add_widget(result_top)
+        result_grid = GridLayout(cols=3, spacing=(10, 2))
+        result_card.add_widget(result_grid)
+        right.add_widget(result_card)
+        body.add_widget(left)
+        body.add_widget(right)
+        root.add_widget(body)
+
+        def expected(bias):
+            be, b0 = number(ref_be.text), number(ref_bias.text)
+            if be is None or b0 is None or bias is None:
+                return None
+            return be + (bias - b0)
+
+        def points():
+            found = []
+            shift = number(peak2_offset.text)
+            for row in rows:
+                b = number(row['bias'].text)
+                if b is None:
+                    continue
+                t = number(row['tof'].text)
+                if t is not None:
+                    found.append((b, t, 1, expected(b)))
+                t = number(row['tof2'].text)
+                if peak2_btn.state == 'down' and t is not None:
+                    be = expected(b)
+                    found.append((b, t, 2, None if be is None or shift is None
+                                  else be + shift))
+            return found
+
+        def state():
+            data = {key: value for key, value in cal.items()
+                    if key not in ('error', 'name')}
+            data['points'] = [[row['bias'].text.strip(),
+                               row['tof'].text.strip(),
+                               row['tof2'].text.strip()] for row in rows]
+            data['peak2'] = peak2_btn.state == 'down'
+            data['peak2_offset'] = peak2_offset.text.strip()
+            data['ref_be'] = ref_be.text.strip()
+            data['ref_bias'] = ref_bias.text.strip()
+            for key in advanced:
+                data[key] = advanced[key].text.strip()
+            return data
+
+        def store_current():
+            store['calibrations'][current[0]] = state()
+            store['active'] = current[0]
+            store['enabled'] = apply_box.active
+            write_calibrations(store)
+            self.update_calib_dot()
+
+        def switch(name):
+            if name not in store['calibrations']:
+                return
+            for event in pending:
+                event.cancel()
+            pending.clear()
+            store_current()
+            current[0] = name
+            cal.clear()
+            cal.update(calibration_entry(store, name))
+            cal['error'] = None
+            selector.values = list(store['calibrations'])
+            selector.text = name
+            name_field.text = name
+            fill(cal)
+            if cal.get('result') is None and apply_box.active:
+                apply_box.active = False
+            show_result()
+            draw_plot()
+            store_current()
+
+        def new_calibration():
+            store_current()
+            name = new_calibration_name(store)
+            entry = dict(CALIB_DEFAULTS)
+            for key, label_text in CALIB_ADVANCED:
+                entry[key] = advanced[key].text.strip()
+            store['calibrations'][name] = entry
+            switch(name)
+
+        def delete_calibration():
+            for event in pending:
+                event.cancel()
+            pending.clear()
+            del store['calibrations'][current[0]]
+            if not store['calibrations']:
+                store['calibrations']['Calibration 1'] = dict(CALIB_DEFAULTS)
+            name = next(iter(store['calibrations']))
+            current[0] = name
+            cal.clear()
+            cal.update(calibration_entry(store, name))
+            cal['error'] = None
+            selector.values = list(store['calibrations'])
+            selector.text = name
+            name_field.text = name
+            fill(cal)
+            if cal.get('result') is None and apply_box.active:
+                apply_box.active = False
+            show_result()
+            draw_plot()
+            store_current()
+
+        def rename(*args):
+            name = name_field.text.strip()
+            if not name or name == current[0]:
+                name_field.text = current[0]
+                return
+            if name in store['calibrations']:
+                name_field.text = current[0]
+                return
+            store['calibrations'] = {
+                (name if key == current[0] else key): value
+                for key, value in store['calibrations'].items()}
+            current[0] = name
+            selector.values = list(store['calibrations'])
+            selector.text = name
+            store_current()
+
+        def show_result():
+            result_grid.clear_widgets()
+            result = cal.get('result')
+            if cal.get('error'):
+                result_grid.add_widget(label(
+                    f"[color=ffa640]{cal['error']}[/color]", halign='left'))
+                return
+            if not result:
+                result_grid.add_widget(label(
+                    '[color=999999]Add at least 3 points and the '
+                    'reference peak[/color]', halign='left'))
+                return
+            for name, key, unit, digits in [
+                    ('Energy offset', 'energy_offset', 'eV', '.4f'),
+                    ('TOF distance', 'tof_distance', 'm', '.5f'),
+                    ('Time offset', 'time_offset', 's', '.4e')]:
+                value, err = result[key]['value'], result[key]['stderr']
+                err = '' if err is None else f'± {err:.2g}'
+                result_grid.add_widget(label(name, grey, 'left'))
+                result_grid.add_widget(label(f'{value:{digits}} {unit}',
+                                             halign='right'))
+                result_grid.add_widget(label(f'[color=999999]{err}[/color]',
+                                             halign='left'))
+            dev = result['max_dev']*1000
+            color = '7CFC00' if dev < 50 else ('ffa640' if dev < 200
+                                               else 'ff5c5c')
+            result_grid.add_widget(label('Max deviation', grey, 'left'))
+            result_grid.add_widget(label(f'[color={color}]{dev:.0f} meV'
+                                         f'[/color]', halign='right'))
+            result_grid.add_widget(label(''))
+
+        def draw_plot():
+            from matplotlib.figure import Figure
+            from io import BytesIO
+            fig = Figure(figsize=(6.4, 4.3), dpi=150)
+            ax = fig.add_subplot()
+            found = [i for i in points() if i[3] is not None]
+            result = cal.get('result')
+            if result and found:
+                try:
+                    t_ok = np.array([i[1] for i in found])
+                    span = max(np.ptp(t_ok)*0.2, 1)
+                    t = np.linspace(t_ok.min() - span, t_ok.max() + span,
+                                    300)
+                    curve = tof_energy(
+                        t, result['tof_distance']['value'],
+                        result['time_offset']['value'],
+                        result['energy_offset']['value'],
+                        float(advanced['binwidth'].text),
+                        int(float(advanced['binning'].text)),
+                        float(advanced['sign'].text))
+                    ax.plot(t, curve, '--', color='#1f77b4', lw=1.4,
+                            label='Fit')
+                except (ValueError, KeyError, TypeError):
+                    pass
+            ref = number(ref_bias.text)
+            labelled = set()
+            for bias, tof, peak, be in found:
+                is_ref = ref is not None and bias == ref
+                name = 'Peak 1' if peak == 1 else 'Peak 2'
+                ax.plot(tof, be, 'o' if peak == 1 else 's',
+                        ms=8 if is_ref else 7,
+                        color='#e6a800' if is_ref else
+                        ('#d62728' if peak == 1 else '#2ca02c'),
+                        label=None if name in labelled else name)
+                labelled.add(name)
+                ax.annotate(f'{bias:g} V', (tof, be),
+                            textcoords='offset points', xytext=(8, -14),
+                            fontsize=10)
+            ax.set_xlabel('TOF (bins)', fontsize=14)
+            ax.set_ylabel('Binding energy (eV)', fontsize=14)
+            ax.grid(ls='-.', color='0.85')
+            ax.tick_params(labelsize=11, direction='in', top=True,
+                           right=True)
+            ax.ticklabel_format(useOffset=False, style='plain')
+            if found:
+                ax.legend(fontsize=11, frameon=False, loc='upper left')
+            fig.tight_layout()
+            data = BytesIO()
+            fig.savefig(data, format='png')
+            data.seek(0)
+            plot_image.texture = CoreImage(data, ext='png').texture
+
+        def refresh_table():
+            ref = number(ref_bias.text)
+            for i, row in enumerate(rows):
+                bias = number(row['bias'].text)
+                be = expected(bias)
+                is_ref = ref is not None and bias == ref
+                text = '' if be is None else f'{be:.2f}'
+                shift = number(peak2_offset.text)
+                if (be is not None and shift is not None and
+                        peak2_btn.state == 'down'):
+                    text += f' / {be + shift:.2f}'
+                if is_ref:
+                    text = f'[b]{text}  [color=ffd24d]REF[/color][/b]'
+                row['be'].text = text
+                row['be'].color = (config.kivy_color_white if is_ref
+                                   else config.kivy_color_title)
+                row['be'].shade_color.rgba = (
+                    (0.12, 0.3, 0.38, 1) if is_ref else
+                    ((0.16, 0.16, 0.16, 1) if i % 2 == 0
+                     else (0.13, 0.13, 0.13, 1)))
+                for key in ['bias', 'tof', 'tof2']:
+                    row[key].background_color = ((0.72, 0.9, 1, 1) if is_ref
+                                                 else (1, 1, 1, 1))
+            adv_toggle.text = adv_text()
+
+        def run_fit():
+            for event in pending:
+                event.cancel()
+            pending.clear()
+            found = points()
+            tof_v = [i[1] for i in found]
+            be_v = [i[3] for i in found]
+            cal['result'], cal['error'] = None, None
+            if len(tof_v) >= 3 and None not in be_v:
+                try:
+                    cal['result'] = fit_tof_calibration(
+                        tof_v, be_v,
+                        binwidth=float(advanced['binwidth'].text),
+                        binning=int(float(advanced['binning'].text)),
+                        sign=float(advanced['sign'].text),
+                        energy_offset=float(
+                            advanced['init_energy_offset'].text),
+                        tof_distance=float(
+                            advanced['init_tof_distance'].text),
+                        time_offset=float(
+                            advanced['init_time_offset'].text))
+                except Exception as err:
+                    cal['error'] = f'Fit failed: {err}'
+            if not cal['result'] and apply_box.active:
+                apply_box.active = False
+            show_result()
+            draw_plot()
+            store_current()
+
+        def changed():
+            if building:
+                return
+            refresh_table()
+            if not pending:
+                pending.append(Clock.schedule_once(lambda dt: run_fit(),
+                                                   0.4))
+
+        def choose_file(save):
+            global _qt_app
+            try:
+                from matplotlib.backends.qt_compat import QtWidgets
+                _qt_app = (QtWidgets.QApplication.instance()
+                           or QtWidgets.QApplication([]))
+                start = self.directory_input.text.strip()
+                if not os.path.isdir(start):
+                    start = os.path.expanduser('~')
+                if save:
+                    safe = re.sub(r'[^\w.-]+', '_', current[0]).strip('_')
+                    name = QtWidgets.QFileDialog.getSaveFileName(
+                        None, 'Save energy calibration',
+                        os.path.join(start, f'{safe or "calibration"}.json'),
+                        'JSON (*.json)')[0]
+                else:
+                    name = QtWidgets.QFileDialog.getOpenFileName(
+                        None, 'Load energy calibration', start,
+                        'JSON (*.json)')[0]
+                return name or None
+            except Exception as err:
+                report_error('Unable to open the file dialog!', err)
+                return None
+
+        def import_dat():
+            global _qt_app
+            try:
+                from matplotlib.backends.qt_compat import QtWidgets
+                _qt_app = (QtWidgets.QApplication.instance()
+                           or QtWidgets.QApplication([]))
+                start = self.directory_input.text.strip()
+                if not os.path.isdir(start):
+                    start = os.path.expanduser('~')
+                name = QtWidgets.QFileDialog.getOpenFileName(
+                    None, 'Import TOF positions', start,
+                    'Data (*.dat *.txt *.csv);;All files (*)')[0]
+            except Exception as err:
+                report_error('Unable to open the file dialog!', err)
+                return
+            if name:
+                import_positions(name)
+
+        def import_positions(name):
+            nonlocal building
+            try:
+                runs, tofs = read_tof_positions(name)
+            except Exception as err:
+                report_error('Unable to read the TOF positions!', err)
+                return
+            folder = self.directory_input.text.strip()
+            biases, missing = [], []
+            for run in runs:
+                try:
+                    biases.append(f'{read_bias(folder, run):.6g}')
+                except Exception as err:
+                    biases.append('')
+                    missing.append(str(err.args[0] if err.args else err))
+            building = True
+            for row in list(rows):
+                remove_row(row)
+            for bias, tof in zip(biases, tofs):
+                add_row(bias, f'{tof:.6g}')
+            building = False
+            refresh_table()
+            run_fit()
+            if missing:
+                cal['error'] = ('Bias not found, type it in: ' +
+                                '; '.join(missing[:3]) +
+                                (' ...' if len(missing) > 3 else ''))
+                show_result()
+                cal['error'] = None
+
+        def save_file():
+            name = choose_file(True)
+            if name:
+                data = state()
+                data['name'] = current[0]
+                with open(name, 'w') as json_file:
+                    json.dump(data, json_file, indent=1)
+
+        def load_file():
+            name = choose_file(False)
+            if not name:
+                return
+            try:
+                with open(name, 'r') as json_file:
+                    data = json.load(json_file)
+                if not isinstance(data, dict):
+                    raise ValueError('Not a calibration file')
+                store_current()
+                base = str(data.pop('name', '') or os.path.splitext(
+                    os.path.basename(name))[0])
+                new = base
+                if new in store['calibrations']:
+                    new = new_calibration_name(store, base)
+                entry = dict(CALIB_DEFAULTS)
+                entry.update({key: value for key, value in data.items()
+                              if key in CALIB_DEFAULTS})
+                store['calibrations'][new] = entry
+                switch(new)
+                run_fit()
+            except Exception as err:
+                report_error('Unable to load the calibration!', err)
+
+        def fill(data):
+            nonlocal building
+            building = True
+            for row in list(rows):
+                remove_row(row)
+            peak2_btn.state = 'down' if data.get('peak2') else 'normal'
+            peak2_offset.text = str(data.get('peak2_offset', '3.7'))
+            for point in data.get('points') or [['', '']]:
+                add_row(*(list(point) + ['', ''])[:3])
+            relayout()
+            ref_be.text = str(data.get('ref_be', ''))
+            ref_bias.text = str(data.get('ref_bias', ''))
+            for key in advanced:
+                advanced[key].text = str(data.get(key, CALIB_DEFAULTS[key]))
+            building = False
+            refresh_table()
+
+        def toggle_apply(box, value):
+            if value and not cal.get('result'):
+                box.active = False
+                cal['error'] = 'Make a successful fit first'
+                show_result()
+                cal['error'] = None
+                return
+            store_current()
+
+        popup = Popup(title='Energy calibration', content=root,
+                      size_hint=(0.9, 0.92), title_font=font,
+                      title_size=config.kivy_font_size_title)
+        buttons = BoxLayout(size_hint_y=None, height=rh*1.25, spacing=10)
+        for text, callback in [('Close', popup.dismiss), ('Load', load_file),
+                               ('Save', save_file), ('Fit', run_fit)]:
+            buttons.add_widget(button(text, callback,
+                                      font_size=config.kivy_font_size_title
+                                      * 0.9))
+        apply_row = shade(BoxLayout(padding=(14, 0), spacing=6),
+                          (0.12, 0.3, 0.38, 1))
+        apply_box = CheckBox(active=store['enabled'] and
+                             bool(cal.get('result')), size_hint_x=0.22)
+        apply_row.add_widget(apply_box)
+        apply_row.add_widget(label('[b]Apply calibration[/b]', halign='left',
+                                   font_size=config.kivy_font_size_title
+                                   * 0.9))
+        buttons.add_widget(apply_row)
+        root.add_widget(buttons)
+
+        def closed(*args):
+            for event in pending:
+                event.cancel()
+            rename()
+            store_current()
+
+        popup.bind(on_dismiss=closed)
+        for text, callback in [('New', new_calibration),
+                               ('Delete', delete_calibration)]:
+            select_row.add_widget(button(text, callback, size_hint_x=0.14))
+        selector.bind(text=lambda w, v: switch(v) if v != current[0]
+                      else None)
+        name_field.bind(on_text_validate=rename,
+                        focus=lambda w, v: None if v else rename())
+        fill(cal)
+        show_result()
+        draw_plot()
+        apply_box.bind(active=toggle_apply)
+        self.calib_popup = popup
+        popup.open()
 
     def choose_folder(self):
         global _qt_app
@@ -3072,6 +3884,7 @@ class MainApp(App):
                                   self.box14, self.box15, self.box16]:
                             self.window.add_widget(i)
                     global create_batch
+            self.update_calib_button(self.config.get('file_type'))
 
             run_numbers = self.run_numbers_input.text.split(',')
             run_numbers = [i.strip() for i in run_numbers]
@@ -3537,6 +4350,9 @@ class MainApp(App):
                         i.set_BE()
 
                 self.check_cancel()
+                batch.tof_calibration = (active_calibration()
+                                         if config.file_type == 'MM'
+                                         else None)
                 batch.create_map()
                 if use_t0:
                     batch.time_zero(t0)
@@ -5031,6 +5847,7 @@ class MainApp(App):
         self.l3.text = config.cut_pos
         self.l6.text = config.cut_width
         self.h6.text = dif_text(config.file_type, self.h2.state == 'down')
+        self.update_calib_button(config.file_type)
         for i in [self.top, self.box1, self.box2, self.box3, self.box4,
                   self.box5, self.box6, self.box7, self.box8, self.box9,
                   self.box10, self.box11, self.box12, self.box13,

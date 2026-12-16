@@ -64,6 +64,133 @@ def reference_rows(Map, below=None, above=None, name='the reference'):
                          f'Change the value.')
     return rows
 
+
+def tof_energy(t, tof_distance, time_offset, energy_offset,
+               binwidth=6.875e-12, binning=0, sign=-1):
+    return (2.84281e-12*sign*(tof_distance /
+                              (t*binwidth*2**binning - time_offset))**2
+            + energy_offset)
+
+
+def find_run_file(file_dir, run):
+    run = str(run).strip()
+    if run.endswith('s'):
+        run = run[:-1]
+    for ext in ['.HEXTOF', '.SXP', '.parquet']:
+        for path in [os.path.join(file_dir, run + ext),
+                     os.path.join(file_dir, run, run + ext)]:
+            if os.path.exists(path):
+                return path
+    return None
+
+
+def read_bias(file_dir, run):
+    path = find_run_file(file_dir, run)
+    if path is None:
+        raise FileNotFoundError(f'run {run} not found')
+    import fastparquet
+    columns = list(fastparquet.ParquetFile(path).columns)
+    hits = []
+    for name in columns:
+        split = re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '_', str(name)).lower()
+        tokens = set(i for i in re.split(r'[^a-z0-9]+', split) if i)
+        if 'bias' in tokens:
+            hits.append(('sample' not in tokens, len(tokens), name))
+    if not hits:
+        raise KeyError(f'no bias column in run {run}')
+    column = sorted(hits)[0][-1]
+    values = read_parquet(path, columns=[column],
+                          engine='fastparquet')[column]
+    values = np.asarray(values, dtype=float)
+    if not np.any(np.isfinite(values)):
+        raise ValueError(f'bias of run {run} is empty')
+    return float(np.nanmean(values))
+
+
+def read_tof_positions(file_name):
+    data = np.loadtxt(file_name, ndmin=2)
+    if data.shape[1] < 2:
+        raise ValueError('Expected two columns: run number and TOF/1000')
+    runs = [f'{i:.0f}' if float(i).is_integer() else f'{i:g}'
+            for i in data[:, 0]]
+    return runs, list(data[:, 1]*1000)
+
+
+def tof_start_values(tof, energy, binwidth=6.875e-12, binning=0, sign=-1):
+    tau = np.asarray(tof, dtype=float)*binwidth*2**binning
+    energy = np.asarray(energy, dtype=float)
+    k = 2.84281e-12
+    best = None
+
+    def solve(gap):
+        x = 1/(tau - (tau.min() - gap))**2
+        design = np.column_stack([sign*k*x, np.ones_like(x)])
+        norm = np.abs(design).max(axis=0)
+        coef = np.linalg.lstsq(design/norm, energy, rcond=None)[0]/norm
+        if coef[0] <= 0:
+            return None
+        cost = np.sum((design @ coef - energy)**2)
+        return cost, np.sqrt(coef[0]), tau.min() - gap, coef[1]
+
+    span = max(tau.max() - tau.min(), tau.min()*1e-6)
+    gaps = np.logspace(np.log10(span*1e-3), np.log10(abs(tau.max())*1e3 +
+                                                     span*1e3), 600)
+    for gap in gaps:
+        found = solve(gap)
+        if found is not None and (best is None or found[0] < best[0]):
+            best = found
+    if best is None:
+        return None
+    gap = tau.min() - best[2]
+    for scale in [10, 2, 1.2, 1.03, 1.005]:
+        for trial in gap*np.linspace(1/scale, scale, 41):
+            found = solve(trial)
+            if found is not None and found[0] < best[0]:
+                best = found
+        gap = tau.min() - best[2]
+    return {'tof_distance': best[1], 'time_offset': best[2],
+            'energy_offset': best[3]}
+
+
+def fit_tof_calibration(tof, energy, binwidth=6.875e-12, binning=0, sign=-1,
+                        energy_offset=120, tof_distance=0.924466,
+                        time_offset=4.35308e-07):
+    tof = np.asarray(tof, dtype=float)
+    energy = np.asarray(energy, dtype=float)
+    if tof.size < 3:
+        raise ValueError('At least 3 points are needed for the fit')
+
+    def model(t, tof_distance, time_offset, energy_offset):
+        return tof_energy(t, tof_distance, time_offset, energy_offset,
+                          binwidth, binning, sign)
+
+    starts = [{'tof_distance': tof_distance, 'time_offset': time_offset,
+               'energy_offset': energy_offset}]
+    scanned = tof_start_values(tof, energy, binwidth, binning, sign)
+    if scanned is not None:
+        starts.insert(0, scanned)
+    fit = None
+    for start in starts:
+        try:
+            trial = Model(model).fit(energy, t=tof, **start)
+        except Exception:
+            continue
+        if not np.all(np.isfinite(trial.best_fit)):
+            continue
+        if fit is None or trial.chisqr < fit.chisqr:
+            fit = trial
+    if fit is None:
+        raise ValueError('The fit did not converge')
+    result = {}
+    for name in ['energy_offset', 'tof_distance', 'time_offset']:
+        param = fit.params[name]
+        result[name] = {'value': float(param.value),
+                        'stderr': None if param.stderr is None
+                        else float(param.stderr)}
+    result['max_dev'] = float(np.max(np.abs(fit.best_fit - energy)))
+    return result
+
+
 class ColorDict(dict):
     def __missing__(self, key):
         return matplotlib.colormaps['tab20']((key - len(self)) % 20)
@@ -2490,25 +2617,19 @@ class create_batch_MM(create_batch_WESPE):
         self.Map_2D_plot = self.Map_2D
 
         try:
-            yaml_name = [i for i in os.listdir(self.file_dir) if i.endswith('.yaml')]
-            yaml_full = self.file_dir + os.sep + yaml_name[0]
-            with open(yaml_full, 'r') as yaml_file:
-                yaml_data = yaml_safe_load(yaml_file)
-            energy_offset = yaml_data['energy']['calibration']['E0']
-            energy_scale = yaml_data['energy']['calibration']['energy_scale']
-            tof_distance = yaml_data['energy']['calibration']['d']
-            time_offset = yaml_data['energy']['calibration']['t0']
-            binwidth = yaml_data['dataframe']['tof_binwidth']
-            binning = yaml_data['dataframe']['tof_binning']
-            if energy_scale == 'binding':
-                sign = -1
-            else:
-                sign = 1
+            calib = getattr(self, 'tof_calibration', None)
+            if not calib:
+                raise ValueError('No energy calibration')
+            energy_offset = calib['energy_offset']
+            tof_distance = calib['tof_distance']
+            time_offset = calib['time_offset']
+            binwidth = calib['binwidth']
+            binning = calib['binning']
+            sign = -1 if calib['sign'] < 0 else 1
+            energy_scale = 'binding' if sign < 0 else 'kinetic'
             t = self.Map_2D.coords['Binding energy']*1000
-            E = (
-                2.84281e-12 * sign * (tof_distance / (t * binwidth * 2**binning - time_offset)) ** 2
-                + energy_offset
-                )
+            E = tof_energy(t, tof_distance, time_offset, energy_offset,
+                           binwidth, binning, sign)
             mono = np.nanmean(self.mono)
             E_alt = mono - E - 4.5
             if energy_scale == 'binding':
@@ -2536,6 +2657,8 @@ class create_batch_MM(create_batch_WESPE):
                 self.Map_2D.coords[f'Dim_{check}'] = self.Map_2D.coords[state]
                 self.Map_2D.attrs[f'{check}_units'] = 'eV'
                 self.Map_2D.attrs[f'{check}_units_a'] = 'eV'
+                self.Map_2D = self.even_energy_grid(f'Dim_{check}', state,
+                                                    mono)
                 self.Map_2D_plot = self.Map_2D
             except:
                 pass
@@ -2554,6 +2677,25 @@ class create_batch_MM(create_batch_WESPE):
         self.x_step = np.min(np.abs(np.gradient(self.x_step)))
         self.x_step = np.around(self.x_step, self.decimal_n(self.energy_step))
         self.y_step = np.around(self.y_step, self.decimal_n(self.delay_step))
+
+
+    def even_energy_grid(self, dim, state, mono):
+        values = self.Map_2D.coords[dim].values
+        order = np.argsort(values)
+        grid = np.linspace(values[order[0]], values[order[-1]], values.size)
+        other = ('Binding energy' if state == 'Kinetic energy'
+                 else 'Kinetic energy')
+        attrs = self.Map_2D.attrs
+        drop = [i for i in (state, other) if i in self.Map_2D.coords]
+        resampled = self.Map_2D.isel({dim: order}).drop_vars(drop)
+        resampled = resampled.interp({dim: grid})
+        if values[0] > values[-1]:
+            resampled = resampled.isel({dim: slice(None, None, -1)})
+        energy = resampled.coords[dim].values
+        resampled.coords[state] = (dim, energy)
+        resampled.coords[other] = (dim, mono - energy - 4.5)
+        resampled.attrs = attrs
+        return resampled.fillna(0)
 
 
 class read_file_MM(create_batch_WESPE):
