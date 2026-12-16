@@ -741,11 +741,19 @@ def check_dims(text):
 
 def check_positions(text):
     parts = [part.strip().lower() for part in text.split(',')]
+    if parts[0] == 'max':
+        values = numbers(','.join(parts[1:])) if len(parts) > 1 else []
+        if values is None or len(values) not in (0, 1, 3, 4):
+            return ('Expected max, max,top%, max,top%,start,end\n'
+                    'or max,top%,start,end,shift like max,10,100,105,0.05')
+        if values and not 0 <= values[0] <= 100:
+            return 'The first value is a percentage between 0 and 100'
+        return None
     if parts[0] in ('cc', 'ccp', 'cci', 'cct', 'main', 'sb'):
         return None
     if numbers(text) is None:
         return ('Expected numbers like -0.5,1\n'
-                'or a keyword: Main, SB,hv, cci, cc, ccp, cct')
+                'or a keyword: Main, SB,hv, cci, cc, ccp, cct, max')
     return None
 
 
@@ -2347,6 +2355,8 @@ class MainApp(App):
                              'e.g. -0.5,4\nUsed when the switch is ON',
             self.l3: 'Slice positions separated by commas, e.g. -0.5,1\n'
                      'Keywords: Main, SB,hv, cci, cc, ccp, cct\n'
+                     'max,top%,start,end,shift: peak position for every Y\n'
+                     '(average of the top %, range moves by shift per row)\n'
                      'With Add map: drag a slice on the map to move it,\n'
                      'right-drag to tilt it',
             self.l6: 'Slice widths separated by commas\n'
@@ -2493,6 +2503,14 @@ class MainApp(App):
             runs, sizes = [], {}
         typed = [r.strip() for r in self.run_numbers_input.text.split(',')
                  if r.strip()]
+
+        def base(run):
+            if run not in runs and run.lower().endswith('s') and \
+                    run[:-1] in runs:
+                return run[:-1]
+            return run
+
+        typed_base = [base(r) for r in typed]
         content = BoxLayout(orientation='vertical', spacing=8, padding=8)
         popup = Popup(title='Select runs', content=content,
                       size_hint=(0.85, 0.85))
@@ -2527,7 +2545,7 @@ class MainApp(App):
                 text=f'{run}\n[color=c8c8c8]{format_size(sizes[run])}[/color]',
                 markup=True,
                 halign='center',
-                state='down' if run in typed else 'normal',
+                state='down' if run in typed_base else 'normal',
                 font_name=config.kivy_font,
                 font_size=config.kivy_font_size,
                 size_hint=(1, None),
@@ -2582,8 +2600,9 @@ class MainApp(App):
                 toggle.state = 'normal'
 
         def apply(*args):
-            chosen = [r for r in runs if toggles[r].state == 'down']
-            chosen += [r for r in typed if r not in toggles]
+            suffix = 's' if static.state == 'down' else ''
+            chosen = [r + suffix for r in runs if toggles[r].state == 'down']
+            chosen += [r for r in typed if base(r) not in toggles]
             self.run_numbers_input.text = ','.join(chosen)
             popup.dismiss()
 
@@ -2593,10 +2612,20 @@ class MainApp(App):
 
         buttons = BoxLayout(size_hint=(1, None), height=row_height * 1.4,
                             spacing=8)
-        buttons.add_widget(make_button('Select all', select_all))
-        buttons.add_widget(make_button('Clear', clear))
-        buttons.add_widget(make_button('Apply', apply))
-        buttons.add_widget(make_button('Cancel', popup.dismiss))
+        known = [r for r in typed if base(r) in toggles]
+        static = ToggleButton(
+            text='Static (s)',
+            state='down' if known and all(base(r) != r for r in known)
+            else 'normal',
+            font_name=config.kivy_font,
+            font_size=config.kivy_font_size_title,
+            size_hint=(0.2, 1))
+        add_state_circle(static)
+        buttons.add_widget(make_button('Select all', select_all, 0.2))
+        buttons.add_widget(make_button('Clear', clear, 0.2))
+        buttons.add_widget(static)
+        buttons.add_widget(make_button('Apply', apply, 0.2))
+        buttons.add_widget(make_button('Cancel', popup.dismiss, 0.2))
         content.add_widget(buttons)
 
         show()
@@ -3720,6 +3749,18 @@ class MainApp(App):
                     b_sel = None
                 positions = 'Main'
                 cc_total_trigger = True
+            elif positions[0].strip().lower() == 'max':
+                cc_trigger = True
+                b_sel = 'max'
+                values = [float(i) for i in positions[1:] if i.strip()]
+                if len(values) not in (0, 1, 3, 4):
+                    raise ValueError('Use max, max,top%, max,top%,start,end '
+                                     'or max,top%,start,end,shift, '
+                                     'e.g. max,10,100,105,0.05')
+                top = values[0]/100 if values else 0.1
+                peak_args = (list(values[1:4]) + [None, None, 0.0][
+                    len(values[1:4]):] + [top])
+                positions = 'Main'
             else:
                 cc_trigger = False
 
@@ -3737,7 +3778,10 @@ class MainApp(App):
 
             correlate = None
             if cc_trigger is True:
-                if cc_total_trigger is True:
+                if b_sel == 'max':
+                    def correlate(cut):
+                        cut.peak_track(*peak_args)
+                elif cc_total_trigger is True:
                     def correlate(cut):
                         cut.correlate_total(b_sel=b_sel)
                 elif b_sel == 'cci':

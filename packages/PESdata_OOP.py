@@ -5186,6 +5186,50 @@ class map_cut:
         return (self.positions[counter]
                 + self.slopes[counter]*(np.asarray(along) - self.pivot))
 
+    def peak_track(self, start=None, end=None, shift=0.0, top=0.1):
+        Map = self.Map_2D_plot.transpose('Dim_y', 'Dim_x')
+        x = np.asarray(Map.coords['Dim_x'].values, dtype=float)
+        y = np.asarray(Map.coords['Dim_y'].values, dtype=float)
+        data = np.asarray(Map.values, dtype=float)
+        rank = np.arange(len(y))
+        peaks = np.full(len(y), np.nan)
+        for row in range(len(y)):
+            values = data[row]
+            usable = np.isfinite(values)
+            if start is not None:
+                low = min(start, end) + shift*rank[row]
+                high = max(start, end) + shift*rank[row]
+                usable &= (x >= low) & (x <= high)
+            index = np.where(usable)[0]
+            if index.size == 0:
+                continue
+            k = int(np.argmax(values[index]))
+            highest = values[index][k]
+            lowest = np.min(values[index])
+            threshold = highest - top*(highest - lowest)
+            left = k
+            while left > 0 and values[index][left - 1] >= threshold:
+                left -= 1
+            right = k
+            while right < index.size - 1 and \
+                    values[index][right + 1] >= threshold:
+                right += 1
+            part = index[left:right + 1]
+            weights = values[part] - threshold
+            if np.sum(weights) > 0:
+                peaks[row] = np.sum(x[part]*weights)/np.sum(weights)
+            else:
+                peaks[row] = x[index[k]]
+        attrs = Map.attrs
+        alt = '_a' if attrs.get('x_alt') is True else ''
+        label = attrs.get('x_label' + alt, 'Position')
+        units = attrs.get('x_units' + alt, '')
+        self.cor_label = f'Peak position: {label} ({units})'
+        self.coords = y
+        self.cuts = [peaks]
+        self.axis = 'Dim_x'
+        self.cor = True
+
     def correlate_i(self, step=None, c_f=0.1):
         data = self.Map_2D_plot.values
         data_step = np.gradient(self.Map_2D_plot.coords['Dim_x'].values)[0]
@@ -5716,6 +5760,8 @@ class map_cut:
         '''
         Method for normalization of slices to zero to one intensity.
         '''
+        if getattr(self, 'cor_label', None):
+            return
         cuts = []
         for i in self.cuts:
             cut = i
@@ -5734,6 +5780,8 @@ class map_cut:
         The other limit is scaled accordingly.
         It suits well for the difference plot.
         '''
+        if getattr(self, 'cor_label', None):
+            return
         pos_norm = np.max(self.cuts, axis=0)
         pos_norm = np.max(pos_norm)
         neg_norm = np.min(self.cuts, axis=0)
@@ -5923,7 +5971,11 @@ class map_cut:
                                              color='blue'
                                             )
 
-        if self.cor is True:
+        if self.cor is True and getattr(self, 'cor_label', None):
+            axs.set_ylabel(self.cor_label, labelpad=10,
+                           fontsize=config.font_size_axis)
+            axs.ticklabel_format(axis='y', useOffset=False, style='plain')
+        elif self.cor is True:
             if self.en_calib == '-':
                 axs.set_ylabel('Shift (arb. units)', labelpad=10,
                                fontsize=config.font_size_axis)
