@@ -750,7 +750,12 @@ def check_positions(text):
         if values and not 0 <= values[0] <= 100:
             return 'The first value is a percentage between 0 and 100'
         return None
-    if parts[0] in ('cc', 'ccp', 'cci', 'cct', 'main', 'sb'):
+    if parts[0] == 'cci':
+        values = numbers(','.join(parts[1:])) if len(parts) > 1 else []
+        if values is None or len(values) > 1:
+            return 'Expected cci or cci,value like cci,-0.5'
+        return None
+    if parts[0] in ('cc', 'ccp', 'cct', 'main', 'sb'):
         return None
     if numbers(text) is None:
         return ('Expected numbers like -0.5,1\n'
@@ -902,7 +907,7 @@ FIELD_DEFAULTS = {'energy_step': '0.05',
                   'macrobunch_range': '0,80',
                   'custom_filter': 'b,0,400',
                   'hist_dims': 'td'}
-DIF_BELOW = {'ALS': '-300'}
+DIF_DEFAULTS = {('ALS', True): '-300', ('ALS', False): '4000'}
 STEP_KEYS = {'ALS': ('dld_bins', 'bunch_selection'),
              'MM': ('dim_x_step', 'dim_y_step')}
 
@@ -912,31 +917,40 @@ def read_config():
         return json.load(json_file)
 
 
-def dif_key(file_type):
-    return f'dif_below_{file_type}'
+def dif_key(file_type, t0=True):
+    return f'dif_below_{file_type}' if t0 else f'dif_above_{file_type}'
 
 
-def dif_text(file_type):
-    return str(read_config().get(dif_key(file_type),
-                                 DIF_BELOW.get(file_type, '-0.3')))
+def dif_text(file_type, t0=True):
+    default = DIF_DEFAULTS.get((file_type, t0), '-0.3' if t0 else '35.4')
+    return str(read_config().get(dif_key(file_type, t0), default))
+
+
+def reference_rows(t0, value):
+    return {'below': value} if t0 else {'above': value}
 
 
 def add_field_prefix(field, text):
-    label = CoreLabel(text=text, font_name=config.kivy_font,
-                      font_size=field.font_size*1.15, bold=True)
-    label.refresh()
     with field.canvas.after:
         Color(0.33, 0.33, 0.33, 1)
-        rect = Rectangle(texture=label.texture, size=label.texture.size)
-    width = label.texture.size[0]
+        rect = Rectangle()
 
     def place(*args):
         rect.pos = (field.x + 8, field.center_y - rect.size[1]/2)
-        if field.padding[0] != width + 18:
-            field.padding = [width + 18] + list(field.padding[1:])
+        if field.padding[0] != rect.size[0] + 18:
+            field.padding = [rect.size[0] + 18] + list(field.padding[1:])
+
+    def set_text(text):
+        label = CoreLabel(text=text, font_name=config.kivy_font,
+                          font_size=field.font_size*1.15, bold=True)
+        label.refresh()
+        rect.texture = label.texture
+        rect.size = label.texture.size
+        place()
 
     field.bind(pos=place, size=place, padding=place)
-    place()
+    set_text(text)
+    return set_text
 
 
 def step_keys(file_type):
@@ -1538,14 +1552,15 @@ class MainApp(App):
                                size_hint=(0.1375, 1)
                                )
         add_state_circle(self.h3)
-        self.h6 = TextInput(text=dif_text(config.file_type),
+        self.h6 = TextInput(text=dif_text(config.file_type, False),
                             multiline=False,
                             pos_hint={"center_x": 0.5, "center_y": 0.5},
                             size_hint=(0.15, 0.7),
                             font_name=config.kivy_font,
                             font_size=config.kivy_font_size
                             )
-        add_field_prefix(self.h6, '<')
+        self.h6_prefix = add_field_prefix(self.h6, '>')
+        self.h2.bind(state=self.callback_h2)
         self.h7 = Label(text='ps',
                         font_size=config.kivy_font_size_title,
                         color=config.kivy_color_white,
@@ -2384,7 +2399,8 @@ class MainApp(App):
             self.d3: 'Time zero as a delay stage value, e.g. 1328.2\n'
                      'Used when T0 is ON',
             self.h6: 'Difference plot reference: average of all rows\n'
-                     'below this value, subtracted from every row\n'
+                     'below this delay (T0 ON) or above this delay stage\n'
+                     'value (T0 OFF), subtracted from every row\n'
                      'Used when Diff is ON',
             self.e3: lambda: step_1.get(self.e2.text,
                                         'Energy bin size in eV, e.g. 0.05'),
@@ -2406,6 +2422,8 @@ class MainApp(App):
                              'e.g. -0.5,4\nUsed when the switch is ON',
             self.l3: 'Slice positions separated by commas, e.g. -0.5,1\n'
                      'Keywords: Main, SB,hv, cci, cc, ccp, cct\n'
+                     'cci,value: reference = rows below the delay (T0 ON)\n'
+                     'or above the delay stage value (T0 OFF)\n'
                      'max,top%,start,end,shift: peak position for every Y\n'
                      '(average of the top %, range moves by shift per row)\n'
                      'With Add map: drag a slice on the map to move it,\n'
@@ -2438,7 +2456,7 @@ class MainApp(App):
         if isinstance(key, int):
             key = step_keys(stored.get('file_type'))[key]
         elif key == 'dif_below':
-            key = dif_key(stored.get('file_type'))
+            key = dif_key(stored.get('file_type'), self.h2.state == 'down')
         if stored.get(key) == text:
             return
         stored[key] = text
@@ -3524,7 +3542,8 @@ class MainApp(App):
                     batch.time_zero(t0)
                 if use_t0:
                     try:
-                        batch.create_dif_map(float(self.h6.text))
+                        batch.create_dif_map(
+                            float(dif_text(config.file_type, True)))
                     except ValueError:
                         pass
 
@@ -3640,7 +3659,8 @@ class MainApp(App):
 
             if self.h3.state == 'down':
                 if self.batch.Map_2D.ndim < 3:
-                    self.batch.create_dif_map(float(self.h6.text))
+                    self.batch.create_dif_map(**reference_rows(
+                        self.h2.state == 'down', float(self.h6.text)))
                     self.batch.set_dif_map()
 
             if self.j3.state == 'down':
@@ -3788,8 +3808,12 @@ class MainApp(App):
                 cc_trigger = True
                 positions = 'Main'
                 b_sel = 'prev'
-            elif positions[0].lower() == 'cci':
+            elif positions[0].strip().lower() == 'cci':
                 cc_trigger = True
+                values = [float(i) for i in positions[1:] if i.strip()]
+                if len(values) > 1:
+                    raise ValueError('Use cci or cci,value, e.g. cci,-0.5')
+                cci_below = values[0] if values else None
                 positions = 'Main'
                 b_sel = 'cci'
             elif positions[0].lower() == 'cct':
@@ -3843,7 +3867,8 @@ class MainApp(App):
                         cut.correlate_total(b_sel=b_sel)
                 elif b_sel == 'cci':
                     def correlate(cut):
-                        cut.correlate_i()
+                        cut.correlate_i(**reference_rows(
+                            self.h2.state == 'down', cci_below))
                 else:
                     def correlate(cut):
                         cut.correlate_b(b_sel=b_sel)
@@ -3957,8 +3982,12 @@ class MainApp(App):
                 cc_trigger = True
                 positions = 'Main'
                 b_sel = 'prev'
-            elif positions[0].lower() == 'cci':
+            elif positions[0].strip().lower() == 'cci':
                 cc_trigger = True
+                values = [float(i) for i in positions[1:] if i.strip()]
+                if len(values) > 1:
+                    raise ValueError('Use cci or cci,value, e.g. cci,-0.5')
+                cci_below = values[0] if values else None
                 positions = 'Main'
                 b_sel = 'cci'
             elif positions[0].lower() == 'cct':
@@ -3997,7 +4026,8 @@ class MainApp(App):
                     self.cut.correlate_total(b_sel=b_sel)
                 else:
                     if b_sel == 'cci':
-                        self.cut.correlate_i()
+                        self.cut.correlate_i(**reference_rows(
+                            self.h2.state == 'down', cci_below))
                     else:
                         self.cut.correlate_b(b_sel=b_sel)
             if self.m2.state == 'down':
@@ -5000,7 +5030,7 @@ class MainApp(App):
         self.i6.text = config.t_ROI
         self.l3.text = config.cut_pos
         self.l6.text = config.cut_width
-        self.h6.text = dif_text(config.file_type)
+        self.h6.text = dif_text(config.file_type, self.h2.state == 'down')
         for i in [self.top, self.box1, self.box2, self.box3, self.box4,
                   self.box5, self.box6, self.box7, self.box8, self.box9,
                   self.box10, self.box11, self.box12, self.box13,
@@ -5044,6 +5074,11 @@ class MainApp(App):
                                            'Off')
         self.line_width_t0_line_value.text = str(config.line_width_t0_line)
         self.line_op_t0_line_value.text = str(config.line_op_t0_line)
+
+    def callback_h2(self, instance, state):
+        t0 = state == 'down'
+        self.h6_prefix('<' if t0 else '>')
+        self.h6.text = dif_text(read_config().get('file_type'), t0)
 
     def callback_d2(self, instance):
         if self.d2.state == 'down':

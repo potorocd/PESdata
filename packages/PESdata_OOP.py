@@ -49,6 +49,21 @@ except:
     pass
 
 # Dictionary for colors
+
+def reference_rows(Map, below=None, above=None, name='the reference'):
+    delay = np.asarray(Map.coords['Dim_y'].values, dtype=float)
+    if above is not None:
+        rows = np.where(delay > above)[0]
+        where = f'above {above:g}'
+    else:
+        rows = np.where(delay < below)[0]
+        where = f'below {below:g}'
+    if rows.size == 0:
+        raise ValueError(f'No rows {where} for {name} (axis from '
+                         f'{np.min(delay):g} to {np.max(delay):g}). '
+                         f'Change the value.')
+    return rows
+
 class ColorDict(dict):
     def __missing__(self, key):
         return matplotlib.colormaps['tab20']((key - len(self)) % 20)
@@ -542,18 +557,15 @@ class create_batch_WESPE:
         self.x_step = np.around(self.x_step, 2)
         self.y_step = np.around(self.y_step, 2)
 
-    def create_dif_map(self, below=-0.3):
+    def create_dif_map(self, below=-0.3, above=None):
         '''
         This method generates a difference map by averaging data below
-        the given delay and subtracting it from the delay-energy map.
+        the given delay (or above the given delay stage value) and
+        subtracting it from the delay-energy map.
         '''
         attrs = self.Map_2D_plot.attrs
-        delay = np.asarray(self.Map_2D_plot.coords['Dim_y'].values)
-        rows = np.where(delay < below)[0]
-        if rows.size == 0:
-            raise ValueError(f'No rows below {below} for the difference '
-                             f'plot (axis from {np.min(delay):g} to '
-                             f'{np.max(delay):g}). Change the Diff value.')
+        rows = reference_rows(self.Map_2D_plot, below, above,
+                              'the difference plot')
         norm = self.Map_2D_plot.isel(Dim_y=rows).mean('Dim_y')
         self.Map_2D_dif = self.Map_2D_plot - norm
         self.Map_2D_dif.attrs = dict(attrs, difference=True)
@@ -2083,18 +2095,15 @@ class read_file_WESPE:
         except:
             pass
 
-    def create_dif_map(self, below=-0.3):
+    def create_dif_map(self, below=-0.3, above=None):
         '''
         This method generates a difference map by averaging data below
-        the given delay and subtracting it from the delay-energy map.
+        the given delay (or above the given delay stage value) and
+        subtracting it from the delay-energy map.
         '''
         attrs = self.Map_2D_plot.attrs
-        delay = np.asarray(self.Map_2D_plot.coords['Dim_y'].values)
-        rows = np.where(delay < below)[0]
-        if rows.size == 0:
-            raise ValueError(f'No rows below {below} for the difference '
-                             f'plot (axis from {np.min(delay):g} to '
-                             f'{np.max(delay):g}). Change the Diff value.')
+        rows = reference_rows(self.Map_2D_plot, below, above,
+                              'the difference plot')
         norm = self.Map_2D_plot.isel(Dim_y=rows).mean('Dim_y')
         self.Map_2D_dif = self.Map_2D_plot - norm
         self.Map_2D_dif.attrs = dict(attrs, difference=True)
@@ -3269,18 +3278,15 @@ class read_file_MM(create_batch_WESPE):
             print(f'Run {self.run_num} done')
             print(f'Elapsed time: {round(end-start, 1)} s')
 
-    def create_dif_map(self, below=-0.3):
+    def create_dif_map(self, below=-0.3, above=None):
         '''
         This method generates a difference map by averaging data below
-        the given delay and subtracting it from the delay-energy map.
+        the given delay (or above the given delay stage value) and
+        subtracting it from the delay-energy map.
         '''
         attrs = self.Map_2D_plot.attrs
-        delay = np.asarray(self.Map_2D_plot.coords['Dim_y'].values)
-        rows = np.where(delay < below)[0]
-        if rows.size == 0:
-            raise ValueError(f'No rows below {below} for the difference '
-                             f'plot (axis from {np.min(delay):g} to '
-                             f'{np.max(delay):g}). Change the Diff value.')
+        rows = reference_rows(self.Map_2D_plot, below, above,
+                              'the difference plot')
         norm = self.Map_2D_plot.isel(Dim_y=rows).mean('Dim_y')
         self.Map_2D_dif = self.Map_2D_plot - norm
         self.Map_2D_dif.attrs = dict(attrs, difference=True)
@@ -5230,7 +5236,7 @@ class map_cut:
         self.axis = 'Dim_x'
         self.cor = True
 
-    def correlate_i(self, step=None, c_f=0.1):
+    def correlate_i(self, step=None, c_f=0.1, below=None, above=None):
         data = self.Map_2D_plot.values
         data_step = np.gradient(self.Map_2D_plot.coords['Dim_x'].values)[0]
         delay = self.Map_2D_plot.coords['Dim_y'].values
@@ -5254,7 +5260,10 @@ class map_cut:
         if self.Map_2D_plot.attrs['y_alt'] is True:
             order_y += '_a'
 
-        if self.Map_2D_plot.attrs[order_y] is False:
+        if below is not None or above is not None:
+            rows = reference_rows(self.Map_2D_plot, below, above, 'cci')
+            EDC = self.Map_2D_plot.isel(Dim_y=rows).mean('Dim_y')
+        elif self.Map_2D_plot.attrs[order_y] is False:
             cutoff = (np.max(delay) - np.min(delay))*c_f
             cutoff = np.max(delay) - cutoff
             EDC = self.Map_2D_plot.loc[cutoff:].mean('Dim_y')
