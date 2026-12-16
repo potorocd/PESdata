@@ -542,19 +542,19 @@ class create_batch_WESPE:
         self.x_step = np.around(self.x_step, 2)
         self.y_step = np.around(self.y_step, 2)
 
-    def create_dif_map(self):
+    def create_dif_map(self, below=-0.3):
         '''
-        This method generates a difference map by averaging data before
-        -0.25 ps and subtracting it from the delay-energy map.
+        This method generates a difference map by averaging data below
+        the given delay and subtracting it from the delay-energy map.
         '''
         attrs = self.Map_2D_plot.attrs
-        t_axis_step = self.Map_2D_plot.coords['Dim_y'].values
-        try:
-            t_axis_step = abs(np.median(np.gradient(t_axis_step)))
-        except ValueError:
-            t_axis_step = 1
-        t_axis_step = int(-2.5*t_axis_step)
-        norm = self.Map_2D_plot.loc[t_axis_step:].mean('Dim_y')
+        delay = np.asarray(self.Map_2D_plot.coords['Dim_y'].values)
+        rows = np.where(delay < below)[0]
+        if rows.size == 0:
+            raise ValueError(f'No rows below {below} for the difference '
+                             f'plot (axis from {np.min(delay):g} to '
+                             f'{np.max(delay):g}). Change the Diff value.')
+        norm = self.Map_2D_plot.isel(Dim_y=rows).mean('Dim_y')
         self.Map_2D_dif = self.Map_2D_plot - norm
         self.Map_2D_dif.attrs = dict(attrs, difference=True)
 
@@ -2083,19 +2083,19 @@ class read_file_WESPE:
         except:
             pass
 
-    def create_dif_map(self):
+    def create_dif_map(self, below=-0.3):
         '''
-        This method generates a difference map by averaging data before
-        -0.25 ps and subtracting it from the delay-energy map.
+        This method generates a difference map by averaging data below
+        the given delay and subtracting it from the delay-energy map.
         '''
         attrs = self.Map_2D_plot.attrs
-        t_axis_step = self.Map_2D_plot.coords['Dim_y'].values
-        try:
-            t_axis_step = abs(np.median(np.gradient(t_axis_step)))
-        except ValueError:
-            t_axis_step = 1
-        t_axis_step = int(-2.5*t_axis_step)
-        norm = self.Map_2D_plot.loc[t_axis_step:].mean('Dim_y')
+        delay = np.asarray(self.Map_2D_plot.coords['Dim_y'].values)
+        rows = np.where(delay < below)[0]
+        if rows.size == 0:
+            raise ValueError(f'No rows below {below} for the difference '
+                             f'plot (axis from {np.min(delay):g} to '
+                             f'{np.max(delay):g}). Change the Diff value.')
+        norm = self.Map_2D_plot.isel(Dim_y=rows).mean('Dim_y')
         self.Map_2D_dif = self.Map_2D_plot - norm
         self.Map_2D_dif.attrs = dict(attrs, difference=True)
 
@@ -3269,19 +3269,19 @@ class read_file_MM(create_batch_WESPE):
             print(f'Run {self.run_num} done')
             print(f'Elapsed time: {round(end-start, 1)} s')
 
-    def create_dif_map(self):
+    def create_dif_map(self, below=-0.3):
         '''
-        This method generates a difference map by averaging data before
-        -0.25 ps and subtracting it from the delay-energy map.
+        This method generates a difference map by averaging data below
+        the given delay and subtracting it from the delay-energy map.
         '''
         attrs = self.Map_2D_plot.attrs
-        t_axis_step = self.Map_2D_plot.coords['Dim_y'].values
-        try:
-            t_axis_step = abs(np.median(np.gradient(t_axis_step)))
-        except ValueError:
-            t_axis_step = 1
-        t_axis_step = int(-2.5*t_axis_step)
-        norm = self.Map_2D_plot.loc[t_axis_step:].mean('Dim_y')
+        delay = np.asarray(self.Map_2D_plot.coords['Dim_y'].values)
+        rows = np.where(delay < below)[0]
+        if rows.size == 0:
+            raise ValueError(f'No rows below {below} for the difference '
+                             f'plot (axis from {np.min(delay):g} to '
+                             f'{np.max(delay):g}). Change the Diff value.')
+        norm = self.Map_2D_plot.isel(Dim_y=rows).mean('Dim_y')
         self.Map_2D_dif = self.Map_2D_plot - norm
         self.Map_2D_dif.attrs = dict(attrs, difference=True)
 

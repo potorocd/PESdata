@@ -34,6 +34,7 @@ from kivy.core.clipboard import Clipboard
 from kivy.core.window import Window
 from kivy.core.image import Image as CoreImage
 from kivy.graphics import Color, Rectangle, Triangle, Line, Ellipse
+from kivy.core.text import Label as CoreLabel
 from kivy.clock import Clock
 from kivy.base import ExceptionHandler, ExceptionManager
 from kivy.utils import get_color_from_hex
@@ -901,6 +902,7 @@ FIELD_DEFAULTS = {'energy_step': '0.05',
                   'macrobunch_range': '0,80',
                   'custom_filter': 'b,0,400',
                   'hist_dims': 'td'}
+DIF_BELOW = {'ALS': '-300'}
 STEP_KEYS = {'ALS': ('dld_bins', 'bunch_selection'),
              'MM': ('dim_x_step', 'dim_y_step')}
 
@@ -908,6 +910,33 @@ STEP_KEYS = {'ALS': ('dld_bins', 'bunch_selection'),
 def read_config():
     with open('packages/config.json', 'r') as json_file:
         return json.load(json_file)
+
+
+def dif_key(file_type):
+    return f'dif_below_{file_type}'
+
+
+def dif_text(file_type):
+    return str(read_config().get(dif_key(file_type),
+                                 DIF_BELOW.get(file_type, '-0.3')))
+
+
+def add_field_prefix(field, text):
+    label = CoreLabel(text=text, font_name=config.kivy_font,
+                      font_size=field.font_size*1.15, bold=True)
+    label.refresh()
+    with field.canvas.after:
+        Color(0.33, 0.33, 0.33, 1)
+        rect = Rectangle(texture=label.texture, size=label.texture.size)
+    width = label.texture.size[0]
+
+    def place(*args):
+        rect.pos = (field.x + 8, field.center_y - rect.size[1]/2)
+        if field.padding[0] != width + 18:
+            field.padding = [width + 18] + list(field.padding[1:])
+
+    field.bind(pos=place, size=place, padding=place)
+    place()
 
 
 def step_keys(file_type):
@@ -1492,23 +1521,39 @@ class MainApp(App):
                     halign='center'
                     )
         # t0 toggle
-        self.h2 = ToggleButton(text='T0: OFF',
+        self.h2 = ToggleButton(text='T0',
                                state='normal',
                                font_name=config.kivy_font,
                                font_size=config.kivy_font_size,
                                pos_hint={"center_x": 0.5, "center_y": 0.5},
-                               size_hint=(0.2, 1)
+                               size_hint=(0.1375, 1)
                                )
-        self.h2.bind(on_press=self.callback_h2)
+        add_state_circle(self.h2)
         # Difference plot toggle
-        self.h3 = ToggleButton(text='Difference plot: OFF',
+        self.h3 = ToggleButton(text='Diff',
                                state='normal',
                                font_name=config.kivy_font,
                                font_size=config.kivy_font_size,
                                pos_hint={"center_x": 0.5, "center_y": 0.5},
-                               size_hint=(0.3, 1)
+                               size_hint=(0.1375, 1)
                                )
-        self.h3.bind(on_press=self.callback_h3)
+        add_state_circle(self.h3)
+        self.h6 = TextInput(text=dif_text(config.file_type),
+                            multiline=False,
+                            pos_hint={"center_x": 0.5, "center_y": 0.5},
+                            size_hint=(0.15, 0.7),
+                            font_name=config.kivy_font,
+                            font_size=config.kivy_font_size
+                            )
+        add_field_prefix(self.h6, '<')
+        self.h7 = Label(text='ps',
+                        font_size=config.kivy_font_size_title,
+                        color=config.kivy_color_white,
+                        font_name=config.kivy_font,
+                        pos_hint={"center_x": 0.5, "center_y": 0.5},
+                        size_hint=(0.075, 1),
+                        halign='center'
+                        )
         # KE
         self.h4 = ToggleButton(text='Kinetic energy',
                                state='down',
@@ -1533,6 +1578,8 @@ class MainApp(App):
         self.box8.add_widget(h1)
         self.box8.add_widget(self.h2)
         self.box8.add_widget(self.h3)
+        self.box8.add_widget(self.h6)
+        self.box8.add_widget(self.h7)
         self.box8.add_widget(self.h4)
         self.box8.add_widget(self.h5)
         '''
@@ -2288,6 +2335,7 @@ class MainApp(App):
                        self.f3: check_macrobunch,
                        self.f6: check_custom_filter,
                        self.hist_mode: check_dims,
+                       self.h6: check_number,
                        self.i3: check_range,
                        self.i6: check_range,
                        self.l3: check_positions,
@@ -2335,6 +2383,9 @@ class MainApp(App):
                                     'Click the list icon to pick runs',
             self.d3: 'Time zero as a delay stage value, e.g. 1328.2\n'
                      'Used when T0 is ON',
+            self.h6: 'Difference plot reference: average of all rows\n'
+                     'below this value, subtracted from every row\n'
+                     'Used when Diff is ON',
             self.e3: lambda: step_1.get(self.e2.text,
                                         'Energy bin size in eV, e.g. 0.05'),
             self.e6: lambda: step_2.get(self.e5.text,
@@ -2374,6 +2425,7 @@ class MainApp(App):
                   self.f3: 'macrobunch_range',
                   self.f6: 'custom_filter',
                   self.hist_mode: 'hist_dims',
+                  self.h6: 'dif_below',
                   self.i3: 'en_ROI',
                   self.i6: 't_ROI',
                   self.l3: 'cut_pos',
@@ -2385,6 +2437,8 @@ class MainApp(App):
         stored = read_config()
         if isinstance(key, int):
             key = step_keys(stored.get('file_type'))[key]
+        elif key == 'dif_below':
+            key = dif_key(stored.get('file_type'))
         if stored.get(key) == text:
             return
         stored[key] = text
@@ -3469,7 +3523,10 @@ class MainApp(App):
                 if use_t0:
                     batch.time_zero(t0)
                 if use_t0:
-                    batch.create_dif_map()
+                    try:
+                        batch.create_dif_map(float(self.h6.text))
+                    except ValueError:
+                        pass
 
                 if config.file_type == 'WESPE':
                     batch.ROI([0, batch.en_threshold], 'Dim_x')
@@ -3583,7 +3640,7 @@ class MainApp(App):
 
             if self.h3.state == 'down':
                 if self.batch.Map_2D.ndim < 3:
-                    self.batch.create_dif_map()
+                    self.batch.create_dif_map(float(self.h6.text))
                     self.batch.set_dif_map()
 
             if self.j3.state == 'down':
@@ -4943,6 +5000,7 @@ class MainApp(App):
         self.i6.text = config.t_ROI
         self.l3.text = config.cut_pos
         self.l6.text = config.cut_width
+        self.h6.text = dif_text(config.file_type)
         for i in [self.top, self.box1, self.box2, self.box3, self.box4,
                   self.box5, self.box6, self.box7, self.box8, self.box9,
                   self.box10, self.box11, self.box12, self.box13,
@@ -5004,18 +5062,6 @@ class MainApp(App):
             self.f5.text = 'Custom: ON'
         else:
             self.f5.text = 'Custom: OFF'
-
-    def callback_h2(self, instance):
-        if self.h2.state == 'down':
-            self.h2.text = 'T0: ON'
-        else:
-            self.h2.text = 'T0: OFF'
-
-    def callback_h3(self, instance):
-        if self.h3.state == 'down':
-            self.h3.text = 'Difference plot: ON'
-        else:
-            self.h3.text = 'Difference plot: OFF'
 
     def callback_i2(self, instance):
         if self.i2.state == 'down':
