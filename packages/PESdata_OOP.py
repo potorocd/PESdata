@@ -16,6 +16,7 @@ import math
 import h5py
 import json
 import calendar
+import struct
 import re
 from types import SimpleNamespace
 from time import gmtime, monotonic
@@ -37,8 +38,6 @@ from pandas import read_table
 from pandas import read_parquet
 from timeit import default_timer as timer
 from re import findall
-from yaml import safe_load as yaml_safe_load
-import struct
 try:
     from julia.api import Julia
 except:
@@ -105,6 +104,58 @@ def read_bias(file_dir, run):
     if not np.any(np.isfinite(values)):
         raise ValueError(f'bias of run {run} is empty')
     return float(np.nanmean(values))
+
+
+def tof_column(columns):
+    for name in ['dldTime', 'dldTimeSteps', 't']:
+        if name in columns:
+            return name
+    matches = []
+    for counter, name in enumerate(columns):
+        split = re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '_', str(name)).lower()
+        tokens = set(i for i in re.split(r'[^a-z0-9]+', split) if i)
+        if ({'t'} <= tokens or {'time'} <= tokens) and \
+                not ({'delay', 'train', 'pulse'} & tokens):
+            matches.append((len(tokens), counter, name))
+    if not matches:
+        raise KeyError(f'No TOF column found. Available: {columns}')
+    return sorted(matches)[0][-1]
+
+
+def read_tof_profile(file_dir, run, step=0.001):
+    path = find_run_file(file_dir, run)
+    if path is None:
+        raise FileNotFoundError(f'Run {run} not found in {file_dir}')
+    import fastparquet
+    column = tof_column(list(fastparquet.ParquetFile(path).columns))
+    values = read_parquet(path, columns=[column],
+                          engine='fastparquet')[column]
+    values = np.asarray(values, dtype=float)/1000
+    values = values[np.isfinite(values)]
+    if values.size == 0:
+        raise ValueError(f'Run {run} has no TOF values')
+    start = np.floor(values.min()/step)*step
+    edges = np.arange(start, values.max() + 2*step, step)
+    counts = np.histogram(values, bins=edges)[0]
+    return (edges[:-1] + edges[1:])/2, counts.astype(float)
+
+
+def fit_voigt_peak(x, y):
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    if x.size < 5:
+        raise ValueError('Zoom out a bit: fewer than 5 points are visible')
+    from lmfit.models import VoigtModel, ConstantModel
+    model = VoigtModel() + ConstantModel()
+    width = (x.max() - x.min())/10
+    params = model.make_params(center=x[np.argmax(y)], sigma=width,
+                               amplitude=(y.max() - y.min())*width*2.5,
+                               c=y.min())
+    params['sigma'].set(min=0)
+    params['center'].set(min=x.min(), max=x.max())
+    fit = model.fit(y, params, x=x)
+    return (float(fit.params['center'].value),
+            float(fit.params['fwhm'].value), fit.best_fit)
 
 
 def read_tof_positions(file_name):
@@ -187,7 +238,10 @@ def fit_tof_calibration(tof, energy, binwidth=6.875e-12, binning=0, sign=-1,
         result[name] = {'value': float(param.value),
                         'stderr': None if param.stderr is None
                         else float(param.stderr)}
-    result['max_dev'] = float(np.max(np.abs(fit.best_fit - energy)))
+    deviation = np.abs(fit.best_fit - energy)
+    result['max_dev'] = float(np.max(deviation))
+    result['mean_dev'] = float(np.mean(deviation))
+    result['std_dev'] = float(np.std(deviation))
     return result
 
 
@@ -450,6 +504,12 @@ def zero_centered(vmin, vmax):
         limit = 1
     return -limit, limit
 
+
+def run_sort_key(run):
+    numbers = re.findall(r'\d+', str(run))
+    return (int(numbers[-1]) if numbers else -1, str(run))
+
+
 def igor_name(text, max_len=31):
     '''
     Convert text to a standard Igor Pro object name (letters, digits and
@@ -459,10 +519,6 @@ def igor_name(text, max_len=31):
     if not name[0].isalpha():
         name = 'w' + name
     return name[:max_len]
-
-def run_sort_key(run):
-    numbers = re.findall(r'\d+', str(run))
-    return (int(numbers[-1]) if numbers else -1, str(run))
 
 
 def write_ibw(file_path, data, name, scaling=(), units=(), labels=(),

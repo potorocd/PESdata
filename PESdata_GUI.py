@@ -64,6 +64,7 @@ from packages.PESdata_OOP import plot_files
 from packages.PESdata_OOP import slice_dragger
 from packages.PESdata_OOP import tof_energy, fit_tof_calibration
 from packages.PESdata_OOP import read_bias, read_tof_positions
+from packages.PESdata_OOP import read_tof_profile, fit_voigt_peak
 from packages import updater
 
 # Loading configs from json file.
@@ -1003,6 +1004,9 @@ def calibration_text(cal):
             lines.append(f"{name}: {result[name]['value']:.8g}{err}")
     if 'max_dev' in result:
         lines.append(f"max_deviation: {result['max_dev']*1000:.1f} meV")
+    if 'mean_dev' in result:
+        lines.append(f"mean_deviation: {result['mean_dev']*1000:.1f} +/- "
+                     f"{result['std_dev']*1000:.1f} meV")
     lines.append(f"reference: {cal.get('ref_be')} eV at "
                  f"{cal.get('ref_bias')} V")
     lines.append(f"binwidth: {cal.get('binwidth')}, binning: "
@@ -2831,9 +2835,12 @@ class MainApp(App):
             changed()
 
         add_box = BoxLayout(size_hint_y=None, height=rh, spacing=8)
-        add_box.add_widget(button('+  Add point', add_row, size_hint_x=0.6))
+        add_box.add_widget(button('+  Add point', add_row, size_hint_x=0.34))
         add_box.add_widget(button('Import .dat', lambda: import_dat(),
-                                  size_hint_x=0.4))
+                                  size_hint_x=0.3))
+        from_run_btn = button('Add from run', lambda: from_run(),
+                              size_hint_x=0.36)
+        add_box.add_widget(from_run_btn)
         card.add_widget(add_box)
         left.add_widget(card)
 
@@ -3047,6 +3054,9 @@ class MainApp(App):
             selector.text = name
             store_current()
 
+        def meV(value):
+            return f'{value:.1f}' if value < 10 else f'{value:.0f}'
+
         def show_result():
             result_grid.clear_widgets()
             result = cal.get('result')
@@ -3070,13 +3080,23 @@ class MainApp(App):
                                              halign='right'))
                 result_grid.add_widget(label(f'[color=999999]{err}[/color]',
                                              halign='left'))
+            def colored(value):
+                color = '7CFC00' if value < 50 else ('ffa640' if value < 200
+                                                     else 'ff5c5c')
+                return f'[color={color}]{meV(value)}[/color]'
+
             dev = result['max_dev']*1000
-            color = '7CFC00' if dev < 50 else ('ffa640' if dev < 200
-                                               else 'ff5c5c')
-            result_grid.add_widget(label('Max deviation', grey, 'left'))
-            result_grid.add_widget(label(f'[color={color}]{dev:.0f} meV'
-                                         f'[/color]', halign='right'))
-            result_grid.add_widget(label(''))
+            result_grid.add_widget(label('Deviation', grey, 'left'))
+            result_grid.add_widget(label(f'max {colored(dev)} meV',
+                                         halign='right'))
+            if 'mean_dev' in result:
+                mean = result['mean_dev']*1000
+                result_grid.add_widget(label(
+                    f"mean {colored(mean)} [color=999999]± "
+                    f"{meV(result['std_dev']*1000)}[/color] meV",
+                    halign='left'))
+            else:
+                result_grid.add_widget(label(''))
 
         def draw_plot():
             from matplotlib.figure import Figure
@@ -3117,7 +3137,9 @@ class MainApp(App):
                             textcoords='offset points', xytext=(8, -14),
                             fontsize=10)
             ax.set_xlabel('TOF (bins)', fontsize=14)
-            ax.set_ylabel('Binding energy (eV)', fontsize=14)
+            kinetic = (number(advanced['sign'].text) or -1) > 0
+            ax.set_ylabel(('Kinetic' if kinetic else 'Binding') +
+                          ' energy (eV)', fontsize=14)
             ax.grid(ls='-.', color='0.85')
             ax.tick_params(labelsize=11, direction='in', top=True,
                            right=True)
@@ -3215,6 +3237,219 @@ class MainApp(App):
             except Exception as err:
                 report_error('Unable to open the file dialog!', err)
                 return None
+
+        def pick_run(callback):
+            folder = self.directory_input.text.strip()
+            try:
+                runs = list_runs(folder)[0]
+            except OSError:
+                runs = []
+            content = BoxLayout(orientation='vertical', spacing=8, padding=8)
+            picker = Popup(title='Add from run: select one run',
+                           content=content, size_hint=(0.7, 0.75),
+                           title_font=font,
+                           title_size=config.kivy_font_size_title)
+            if not runs:
+                content.add_widget(label(f'No runs found in:\n{folder}',
+                                         config.kivy_color_title))
+                content.add_widget(button('Close', picker.dismiss,
+                                          size_hint_y=None, height=rh*1.25))
+                picker.open()
+                return
+            filter_input = TextInput(multiline=False, font_name=font,
+                                     font_size=fs, size_hint_y=None,
+                                     height=rh, hint_text='Filter')
+            content.add_widget(filter_input)
+            grid = GridLayout(cols=6, spacing=6, size_hint_y=None)
+            grid.bind(minimum_height=grid.setter('height'))
+            run_scroll = ScrollView(bar_width=10,
+                                    scroll_type=['bars', 'content'])
+            run_scroll.add_widget(grid)
+            content.add_widget(run_scroll)
+
+            def choose(run):
+                picker.dismiss()
+                callback(run)
+
+            def show(*args):
+                text = filter_input.text.strip().lower()
+                grid.clear_widgets()
+                for run in runs:
+                    if text in run.lower():
+                        grid.add_widget(button(
+                            run, lambda run=run: choose(run),
+                            (1, 1, 1, 1), size_hint_y=None, height=rh*1.4))
+
+            filter_input.bind(text=show)
+            content.add_widget(button('Cancel', picker.dismiss,
+                                      size_hint_y=None, height=rh*1.25))
+            show()
+            picker.open()
+
+        def from_run():
+            pick_run(load_run)
+
+        def load_run(run):
+            run = run[:-1] if run.endswith('s') else run
+            folder = self.directory_input.text.strip()
+            from_run_btn.text = 'Loading...'
+            from_run_btn.disabled = True
+
+            def worker():
+                try:
+                    x, y = read_tof_profile(folder, run)
+                except Exception as err:
+                    Clock.schedule_once(lambda dt, err=err: loaded(
+                        run, None, None, None, err))
+                    return
+                try:
+                    bias = f'{read_bias(folder, run):.6g}'
+                except Exception:
+                    bias = ''
+                Clock.schedule_once(lambda dt: loaded(run, x, y, bias, None))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def loaded(run, x, y, bias, err):
+            from_run_btn.text = 'Add from run'
+            from_run_btn.disabled = False
+            if err is not None:
+                report_error(f'Unable to load run {run}!', err)
+                return
+            open_run_window(f'{run}s', x, y, bias)
+
+        def send_tof(target, peak, bias, tof):
+            text = f'{tof:.6g}'
+            if target.get('row') not in rows:
+                empty = [row for row in rows if not any(
+                    row[key].text.strip() for key in ['bias', 'tof', 'tof2'])]
+                if empty:
+                    target['row'] = empty[0]
+                    empty[0]['bias'].text = bias
+                else:
+                    add_row(bias)
+                    target['row'] = rows[-1]
+                target['row']['tof' if peak == 1 else 'tof2'].text = text
+            else:
+                target['row']['tof' if peak == 1 else 'tof2'].text = text
+            if peak == 2 and peak2_btn.state != 'down':
+                peak2_btn.state = 'down'
+            refresh_table()
+            run_fit()
+
+        def open_run_window(run, x, y, bias):
+            from matplotlib.widgets import Button as MplButton
+            from matplotlib.ticker import AutoMinorLocator, MaxNLocator
+            cfg = read_config()
+            shell = get_ipython()
+            if shell is not None:
+                shell.run_line_magic('matplotlib', 'qt')
+            plt.rcParams.update({
+                'font.size': cfg.get('font_size', 20),
+                'font.family': cfg.get('font_family', 'serif'),
+                'axes.linewidth': cfg.get('axes_linewidth', 1.1)})
+            line_width = cfg.get('line_width_d', 0.75)
+            marker_size = cfg.get('marker_size_d', 3.5)
+            opacity = cfg.get('line_op_d', 70)/100
+            tick = cfg.get('t_tick_length', 6)
+            fig = plt.figure(figsize=(cfg.get('fig_width', 7)*1.5,
+                                      cfg.get('fig_height', 5)*1.5*1.25),
+                             dpi=cfg.get('dpi', 600)/cfg.get('dpi_scale', 7.5))
+            try:
+                fig.canvas.manager.set_window_title(f'Add from run {run}')
+            except AttributeError:
+                pass
+            ax = fig.add_axes([0.15, 0.3, 0.8, 0.65])
+            scale = y.max() if y.max() > 0 else 1
+            bias_text = f'bias = {bias} V' if bias else 'bias not found'
+            ax.plot(x, y/scale, cfg.get('line_type_d', 'o-'), color='blue',
+                    markersize=marker_size, linewidth=line_width,
+                    alpha=opacity, label=f'Run {run}, {bias_text}')
+            kinetic = (number(advanced['sign'].text) or -1) > 0
+            short = 'KE' if kinetic else 'BE'
+            ax.set_xlabel(('Kinetic' if kinetic else 'Binding') +
+                          ' energy (karb. units)', labelpad=10,
+                          fontsize=cfg.get('font_size_axis', 28))
+            ax.set_ylabel('Intensity (arb. units)', labelpad=10,
+                          fontsize=cfg.get('font_size_axis', 28))
+            ax.grid(which='major', axis='both', color='lightgrey',
+                    linestyle=cfg.get('line_type_grid_d', '-.'),
+                    alpha=cfg.get('line_op_grid_d', 100)/100,
+                    linewidth=cfg.get('line_width_grid_d', 1.5))
+            ax.xaxis.set_major_locator(MaxNLocator(5))
+            ax.xaxis.set_minor_locator(AutoMinorLocator(
+                cfg.get('t_n_ticks_minor', 5)))
+            ax.yaxis.set_minor_locator(AutoMinorLocator(
+                cfg.get('t_n_ticks_minor', 5)))
+            ax.tick_params(axis='both', which='major', length=tick,
+                           width=tick/4)
+            ax.tick_params(axis='both', which='minor', length=tick/1.5,
+                           width=tick/4)
+            ax.ticklabel_format(axis='x', useOffset=False, style='plain')
+            ax.set_xlim(*((x.min(), x.max()) if kinetic
+                          else (x.max(), x.min())))
+            legend_size = cfg.get('font_size', 20) - 2
+
+            def legend():
+                ax.legend(loc='best', fontsize=legend_size, markerscale=2)
+
+            legend()
+            status = fig.text(0.15, 0.165, 'Zoom to one peak, then press '
+                              'Fit', fontsize=legend_size - 2,
+                              color='#00563f')
+            target = {'row': None}
+            drawn = []
+
+            def fit(peak):
+                low, high = sorted(ax.get_xlim())
+                mask = (x >= low) & (x <= high)
+                try:
+                    center, fwhm, curve = fit_voigt_peak(x[mask], y[mask])
+                except Exception as err:
+                    status.set_text(f'Fit failed: {err}')
+                    status.set_color('#cc5500')
+                    fig.canvas.draw_idle()
+                    return
+                for item in drawn:
+                    item.remove()
+                drawn.clear()
+                fine = np.linspace(x[mask].min(), x[mask].max(),
+                                   mask.sum()*10)
+                fine_curve = np.interp(fine, x[mask], curve)
+                drawn.append(ax.plot(
+                    fine, fine_curve/scale, '-', color='tab:red',
+                    linewidth=line_width*4, alpha=opacity,
+                    label=f'Fit: {short} = {center:.4f} karb. units, '
+                          f'FWHM = {fwhm:.4f} karb. units')[0])
+                legend()
+                ax.set_xlim(*((low, high) if kinetic else (high, low)))
+                row = f'row {bias} V' if bias else 'new row, type the bias'
+                status.set_text(f'Peak {peak}: {center*1000:.1f} bins  →  '
+                                f'TOF {peak}, {row}')
+                status.set_color('#00563f')
+                fig.canvas.draw_idle()
+                Clock.schedule_once(lambda dt: send_tof(
+                    target, peak, bias, center*1000))
+
+            widgets = []
+            for left, text, color, callback in [
+                    (0.15, 'Fit → TOF 1', '#00563f', lambda e: fit(1)),
+                    (0.425, 'Fit → TOF 2', '#00563f', lambda e: fit(2)),
+                    (0.70, 'Close', '#555555', lambda e: plt.close(fig))]:
+                widget = MplButton(fig.add_axes([left, 0.03, 0.25, 0.08]),
+                                   text, color=color, hovercolor=color)
+                widget.label.set_color('white')
+                widget.label.set_fontweight('bold')
+                widget.label.set_fontsize(legend_size)
+                widget.on_clicked(callback)
+                widgets.append(widget)
+            fig._pesdata_widgets = widgets
+            if shell is not None and cfg.get('matplotlib') != 'qt':
+                fig.canvas.mpl_connect('close_event', lambda event: shell.
+                                       run_line_magic('matplotlib', 'inline'))
+            fig.show()
+            if shell is None:
+                plt.show(block=False)
 
         def import_dat():
             global _qt_app
