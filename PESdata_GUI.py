@@ -10,6 +10,7 @@ email:  dmitrii.potorochin@desy.de
 # Switching off internal Kivy logger to exclude spamming
 import os
 import re
+import copy
 os.environ["KIVY_NO_CONSOLELOG"] = "1"
 # Configs must be set up before loading the app
 from kivy.config import Config
@@ -1024,6 +1025,35 @@ def calibration_text(cal):
                                    (point if peak2 else point[:2])
                                    if str(i).strip()))
     return '\n'.join(lines)
+
+
+SLICE_MEMORY = {'entries': [], 'enabled': False, 'figures': [],
+                'next_id': 1}
+MEMORY_COLORS = ['tab:red', 'black', 'tab:green', 'tab:purple', 'tab:orange',
+                 'tab:brown', 'tab:pink', 'tab:olive', 'tab:cyan']
+
+
+MEMORY_KEYWORDS = ('cc', 'ccp', 'cct', 'cci', 'max')
+
+
+def cut_signature(cut, family):
+    attrs = cut.cut_info.attrs
+    key = 'y' if cut.axis == 'Dim_x' else 'x'
+    alt = '_a' if attrs.get(f'{key}_alt') is True else ''
+    label = (f"{attrs.get(f'{key}_label{alt}', '')} "
+             f"({attrs.get(f'{key}_units{alt}', '')})")
+    return (cut.axis, label, family, bool(cut.arb_u),
+            getattr(cut, 'cor_label', None), cut.en_calib == '-')
+
+
+def memory_text(entry):
+    axis, label, family, arb, cor, calib = entry['signature']
+    return f"{label} · {family}"
+
+
+def slice_axes(fig):
+    return [ax for ax in fig.axes if ax.get_xlabel() and ax.get_ylabel()
+            and not ax.images]
 
 
 def dif_key(file_type, t0=True):
@@ -3584,8 +3614,27 @@ class MainApp(App):
             store_current()
 
         popup.bind(on_dismiss=closed)
+        def confirm_delete():
+            box = BoxLayout(orientation='vertical', spacing=10, padding=8)
+            ask = Popup(title='Delete calibration', content=box,
+                        size_hint=(0.45, 0.3), title_font=font,
+                        title_size=config.kivy_font_size_title)
+            box.add_widget(label(f'Delete "{current[0]}"?\n'
+                                 '[color=999999]This cannot be undone.'
+                                 '[/color]'))
+            row = BoxLayout(size_hint_y=None, height=rh*1.25, spacing=10)
+            row.add_widget(button('Cancel', ask.dismiss))
+
+            def yes():
+                ask.dismiss()
+                delete_calibration()
+
+            row.add_widget(button('Delete', yes, (0.75, 0.25, 0.25, 1)))
+            box.add_widget(row)
+            ask.open()
+
         for text, callback in [('New', new_calibration),
-                               ('Delete', delete_calibration)]:
+                               ('Delete', confirm_delete)]:
             select_row.add_widget(button(text, callback, size_hint_x=0.14))
         selector.bind(text=lambda w, v: switch(v) if v != current[0]
                       else None)
@@ -3596,6 +3645,369 @@ class MainApp(App):
         draw_plot()
         apply_box.bind(active=toggle_apply)
         self.calib_popup = popup
+        popup.open()
+
+    def memory_figures(self):
+        alive = []
+        for fig in list(SLICE_MEMORY['figures']):
+            if plt.fignum_exists(fig.number):
+                alive.append(fig)
+            else:
+                SLICE_MEMORY['figures'].remove(fig)
+        return alive
+
+    def memory_snapshot(self, cut, family):
+        base = copy.copy(cut)
+        base.cuts = [np.array(i, dtype=float).copy() for i in cut.cuts]
+        base.memory_family = family
+        base.memory_signature = cut_signature(cut, family)
+        cut.memory_base = base
+        return base
+
+    def memory_key(self, signature, source=None):
+        if not SLICE_MEMORY['enabled']:
+            return ()
+        return tuple((id(entry), entry['name'])
+                     for entry in SLICE_MEMORY['entries']
+                     if entry['show'] and entry['signature'] == signature
+                     and (source is None or entry['source'] != source))
+
+    def join_memory(self, cut, source=None):
+        if not SLICE_MEMORY['enabled']:
+            return
+        signature = cut.memory_base.memory_signature
+        self.memory_last = signature
+        for n, entry in enumerate(SLICE_MEMORY['entries']):
+            if not entry['show'] or entry['signature'] != signature or \
+                    (source is not None and entry['source'] == source):
+                continue
+            color = MEMORY_COLORS[n % len(MEMORY_COLORS)]
+            many = len(entry['curves']) > 1
+            for x, y, label in entry['curves']:
+                name = entry['name'] + (f': {label}' if many else '')
+                cut.add_memory(x, y, f'{name} (memory)', color)
+
+    def memory_legend(self, ax, cut, legend):
+        if legend and getattr(cut, 'n_real', len(cut.cuts)) < len(cut.cuts) \
+                and ax.get_legend() is None:
+            ax.legend(loc='best', fontsize=config.font_size - 2,
+                      markerscale=2)
+
+    def attach_memory(self, fig, plot, options, fit=None):
+        base = getattr(self.cut, 'memory_base', None)
+        if base is None:
+            return
+        ax = plot.axs[-1] if isinstance(plot.axs, np.ndarray) else plot.axs
+        self.memory_legend(ax, self.cut, self.k6.state == 'down')
+        self.memory_last = base.memory_signature
+        if not hasattr(fig, 'memory_id'):
+            fig.memory_id = SLICE_MEMORY['next_id']
+            SLICE_MEMORY['next_id'] += 1
+        fig.memory_info = {'base': base, 'plot': plot, 'options': options,
+                           'fit': fit, 'legend': self.k6.state == 'down',
+                           'ax': ax}
+        fig.memory_drawn = self.memory_key(base.memory_signature,
+                                           fig.memory_id)
+        def after_redraw(cut):
+            fig.memory_info['base'] = getattr(cut, 'memory_base',
+                                              fig.memory_info['base'])
+            fig.memory_drawn = self.memory_key(
+                fig.memory_info['base'].memory_signature, fig.memory_id)
+
+        fig.after_redraw = after_redraw
+        SLICE_MEMORY['figures'].append(fig)
+        toolbar = getattr(fig.canvas.manager, 'toolbar', None)
+        if toolbar is not None and hasattr(toolbar, 'insertAction'):
+            try:
+                from matplotlib.backends.qt_compat import QtGui, QtWidgets
+                action = getattr(QtGui, 'QAction', None) or QtWidgets.QAction
+                keep = action('Keep', toolbar)
+                memory = action('', toolbar)
+                memory.setCheckable(True)
+                listing = action('List', toolbar)
+                keep.setToolTip('Store the curves of this plot '
+                                'for this session')
+                memory.setToolTip('Add stored curves to the slice plots')
+                listing.setToolTip('Choose, rename or delete stored curves')
+                first = toolbar.actions()[0] if toolbar.actions() else None
+                separator = toolbar.insertSeparator(first)
+                for item in (keep, memory, listing):
+                    toolbar.insertAction(separator, item)
+                for item in (keep, memory, listing):
+                    toolbar.widgetForAction(item).setStyleSheet(
+                        'QToolButton {font-weight: bold; padding: 2px 8px; '
+                        'color: white; background: #00563f; '
+                        'border-radius: 3px; margin: 2px} '
+                        'QToolButton:checked {background: #2f9fd0}')
+                keep.triggered.connect(lambda *a: self.keep_slices(fig))
+                memory.toggled.connect(lambda on: self.set_memory(on))
+                listing.triggered.connect(lambda *a: Clock.schedule_once(
+                    lambda dt: self.show_memory_list()))
+                fig.memory_actions = (keep, memory, listing)
+            except Exception as err:
+                print(f'Slice memory buttons are not available: {err}')
+        self.update_memory_actions()
+
+    def update_memory_actions(self):
+        count = len(SLICE_MEMORY['entries'])
+        for fig in self.memory_figures():
+            actions = getattr(fig, 'memory_actions', None)
+            if not actions:
+                continue
+            try:
+                memory = actions[1]
+                memory.blockSignals(True)
+                memory.setText(f'Memory ({count})')
+                memory.setChecked(SLICE_MEMORY['enabled'])
+                memory.blockSignals(False)
+            except RuntimeError:
+                pass
+
+    def keep_slices(self, fig):
+        info = getattr(fig, 'memory_info', None)
+        if info is None:
+            return
+        base = info['base']
+        coords = np.asarray(base.coords, dtype=float).copy()
+        curves = []
+        for i, values in enumerate(base.cuts):
+            if base.cor:
+                label = base.memory_family
+            else:
+                label = f'{base.var_n}$_{i+1}$ = {base.positions[i]:g}'
+            curves.append((coords, np.array(values, dtype=float), label))
+        if not curves:
+            return
+        for entry in SLICE_MEMORY['entries']:
+            if entry['source'] == fig.memory_id and \
+                    len(entry['curves']) == len(curves) and \
+                    all(np.array_equal(a[1], b[1], equal_nan=True)
+                        for a, b in zip(entry['curves'], curves)):
+                return
+        name = f'Run {base.run_num_o} · {base.memory_family}'
+        if not base.cor:
+            name += ' ' + ','.join(f'{i:g}' for i in base.positions)
+        if len(name) > 40:
+            name = name[:39] + '…'
+        SLICE_MEMORY['entries'].append({
+            'name': name, 'show': True, 'curves': curves,
+            'signature': base.memory_signature, 'source': fig.memory_id})
+        self.update_memory_actions()
+        self.redraw_memory()
+
+    def set_memory(self, on):
+        SLICE_MEMORY['enabled'] = bool(on)
+        self.update_memory_actions()
+        self.redraw_memory()
+
+    def redraw_memory(self):
+        for fig in self.memory_figures():
+            self.rebuild_figure(fig)
+
+    def rebuild_figure(self, fig):
+        info = getattr(fig, 'memory_info', None)
+        if info is None:
+            return
+        key = self.memory_key(info['base'].memory_signature, fig.memory_id)
+        if key == getattr(fig, 'memory_drawn', None):
+            return
+        fig.memory_drawn = key
+        try:
+            base = info['base']
+            cut = copy.copy(base)
+            cut.cuts = [np.array(i, dtype=float).copy() for i in base.cuts]
+            cut.memory_base = base
+            for name in ('n_real', 'memory_labels', 'memory_colors'):
+                cut.__dict__.pop(name, None)
+            self.join_memory(cut, fig.memory_id)
+            for name in info['options']:
+                getattr(cut, name)()
+            if info['fit'] is not None:
+                cut.make_fit(info['fit'])
+            ax = info['ax']
+            ax.cla()
+            cut.axs_plot(ax)
+            if info['legend']:
+                info['plot'].legend_plot()
+            self.memory_legend(ax, cut, info['legend'])
+            fig.canvas.draw_idle()
+        except Exception as err:
+            print(f'Unable to redraw the slice memory: {err}')
+
+    def show_memory_list(self):
+        fs = config.kivy_font_size
+        rh = fs*1.75*font_scale()
+        font = config.kivy_font
+        grey = (0.75, 0.75, 0.75, 1)
+        entries = SLICE_MEMORY['entries']
+        current = getattr(self, 'memory_last', None)
+
+        def shade(widget, rgba):
+            with widget.canvas.before:
+                Color(*rgba)
+                rect = Rectangle(pos=widget.pos, size=widget.size)
+            widget.bind(pos=lambda w, v: setattr(rect, 'pos', v),
+                        size=lambda w, v: setattr(rect, 'size', v))
+            return widget
+
+        def label(text, color=config.kivy_color_white, **kw):
+            kw.setdefault('font_size', fs)
+            widget = Label(text=text, color=color, markup=True,
+                           font_name=font, halign='center', valign='middle',
+                           **kw)
+            widget.bind(size=lambda w, v: setattr(w, 'text_size', v))
+            return widget
+
+        def button(text, callback, color=config.kivy_color_button, **kw):
+            widget = Button(text=text, bold=True, font_name=font,
+                            font_size=kw.pop('font_size',
+                                             config.kivy_font_size_title*0.9),
+                            background_color=color, **kw)
+            widget.bind(on_release=lambda *a: callback())
+            return widget
+
+        root = BoxLayout(orientation='vertical', spacing=10, padding=8)
+        card = shade(BoxLayout(orientation='vertical', padding=8, spacing=6),
+                     (0.2, 0.2, 0.2, 1))
+        widths = [0.08, 0.32, 0.22, 0.3, 0.08]
+        head = GridLayout(cols=5, size_hint_y=None, height=rh, spacing=4)
+        for text, width in zip(['Show', 'Name', 'Slices', 'Axis · type', ''],
+                               widths):
+            head.add_widget(shade(label(f'[b]{text}[/b]', grey,
+                                        size_hint_x=width),
+                                  (0.26, 0.26, 0.26, 1)))
+        card.add_widget(head)
+        grid = GridLayout(cols=5, size_hint_y=None, spacing=4,
+                          row_default_height=rh*1.1, row_force_default=True)
+        grid.bind(minimum_height=grid.setter('height'))
+        scroll = ScrollView(do_scroll_x=False)
+        scroll.add_widget(grid)
+        card.add_widget(scroll)
+        root.add_widget(card)
+        root.add_widget(label(
+            '[color=999999]Checked curves join slice plots of the same kind '
+            '(same axis, same keyword) and get the same processing (Norm, '
+            'Smooth, d/dx, Align, Difference, Waterfall, Fit). Orange ones '
+            'do not match the last slice plot.[/color]', size_hint_y=None, height=rh, font_size=fs*0.8))
+        boxes = []
+
+        def changed(*args):
+            Clock.unschedule(redraw)
+            Clock.schedule_once(redraw, 0.15)
+
+        def redraw(dt):
+            self.redraw_memory()
+
+        def fill():
+            grid.clear_widgets()
+            boxes.clear()
+            for entry in entries:
+                box = CheckBox(active=entry['show'], size_hint_x=widths[0])
+
+                def show(widget, value, entry=entry):
+                    entry['show'] = value
+                    changed()
+
+                box.bind(active=show)
+                boxes.append(box)
+                name = TextInput(text=entry['name'], multiline=False,
+                                 font_name=font, font_size=fs,
+                                 size_hint_x=widths[1], write_tab=False)
+
+                def rename(widget, *args, entry=entry):
+                    if widget.text.strip() and \
+                            widget.text.strip() != entry['name']:
+                        entry['name'] = widget.text.strip()
+                        changed()
+
+                name.bind(on_text_validate=rename,
+                          focus=lambda w, v, rename=rename: None if v
+                          else rename(w))
+                count = len(entry['curves'])
+                axes = memory_text(entry)
+                if current and entry['signature'] != current:
+                    axes = f'[color=ffa640]{axes}[/color]'
+                grid.add_widget(box)
+                grid.add_widget(name)
+                grid.add_widget(shade(label(
+                    f"{count} curve{'s' if count > 1 else ''}",
+                    config.kivy_color_title, size_hint_x=widths[2]),
+                    (0.16, 0.16, 0.16, 1)))
+                grid.add_widget(shade(label(axes, size_hint_x=widths[3],
+                                            font_size=fs*0.8),
+                                      (0.16, 0.16, 0.16, 1)))
+                grid.add_widget(button('-', lambda entry=entry: remove(entry),
+                                       (0.75, 0.25, 0.25, 1),
+                                       size_hint_x=widths[4],
+                                       font_size=config.kivy_font_size_title))
+            if not entries:
+                grid.add_widget(label('[color=999999]Nothing stored yet. '
+                                      'Press Keep in a slice plot.[/color]'))
+                for i in range(4):
+                    grid.add_widget(Widget())
+
+        def remove(entry):
+            entries.remove(entry)
+            fill()
+            self.update_memory_actions()
+            changed()
+
+        def show_all(value):
+            for entry in entries:
+                entry['show'] = value
+            fill()
+            changed()
+
+        def clear():
+            entries.clear()
+            fill()
+            self.update_memory_actions()
+            changed()
+
+        def export():
+            global _qt_app
+            if not entries:
+                return
+            try:
+                from matplotlib.backends.qt_compat import QtWidgets
+                _qt_app = (QtWidgets.QApplication.instance()
+                           or QtWidgets.QApplication([]))
+                start = self.directory_input.text.strip()
+                if not os.path.isdir(start):
+                    start = os.path.expanduser('~')
+                name = QtWidgets.QFileDialog.getSaveFileName(
+                    None, 'Export slice memory',
+                    os.path.join(start, 'slice_memory.dat'),
+                    'Data (*.dat *.txt)')[0]
+                if not name:
+                    return
+                with open(name, 'w') as file:
+                    for entry in entries:
+                        for x, y, text in entry['curves']:
+                            plain = re.sub(r'[$_{}]', '', f"{entry['name']} | "
+                                           f"{text} | {memory_text(entry)}")
+                            file.write(f'# {plain}\n')
+                            for i, j in zip(x, y):
+                                file.write(f'{i:.10g}\t{j:.10g}\n')
+                            file.write('\n')
+            except Exception as err:
+                report_error('Unable to export the slice memory!', err)
+
+        popup = Popup(title='Slice memory (this session)', content=root,
+                      size_hint=(0.75, 0.6), title_font=font,
+                      title_size=config.kivy_font_size_title)
+        buttons = BoxLayout(size_hint_y=None, height=rh*1.25, spacing=10)
+        for text, callback, color in [
+                ('Close', popup.dismiss, config.kivy_color_button),
+                ('Show all', lambda: show_all(True),
+                 config.kivy_color_button),
+                ('Hide all', lambda: show_all(False),
+                 config.kivy_color_button),
+                ('Export .dat', export, config.kivy_color_button),
+                ('Clear all', clear, (0.75, 0.25, 0.25, 1))]:
+            buttons.add_widget(button(text, callback, color))
+        root.add_widget(buttons)
+        fill()
         popup.open()
 
     def choose_folder(self):
@@ -4792,10 +5204,12 @@ class MainApp(App):
                 if button.state == 'down']
 
     def build_cut(self, batch, positions, deltas, axis, options,
-                  correlate=None, slopes=None):
+                  correlate=None, slopes=None, family='slices', source=None):
         cut = map_cut(batch, positions, deltas, axis, slopes=slopes)
         if correlate is not None:
             correlate(cut)
+        self.memory_snapshot(cut, family)
+        self.join_memory(cut, source)
         for name in options:
             getattr(cut, name)()
         return cut
@@ -4925,8 +5339,10 @@ class MainApp(App):
                         cut.correlate_b(b_sel=b_sel)
             batch = self.batch
             options = self.slice_options()
+            family = self.l3.text.split(',')[0].strip().lower()
+            family = family if family in MEMORY_KEYWORDS else 'slices'
             self.cut = self.build_cut(batch, positions, deltas, axis, options,
-                                      correlate)
+                                      correlate, family=family)
 
             if add_map is True and cc_trigger is False:
                 plot = plot_files([self.batch, self.cut], dpi=self.dpi,
@@ -4936,7 +5352,10 @@ class MainApp(App):
                 if self.create_cut_plot_mode.state != 'down':
                     slice_dragger(plot, self.cut,
                                   lambda p, d, k: self.build_cut(
-                                      batch, p, d, axis, options, slopes=k),
+                                      batch, p, d, axis, options, slopes=k,
+                                      family=family,
+                                      source=getattr(plot.fig, 'memory_id',
+                                                     None)),
                                   self.slices_moved,
                                   legend=self.k6.state == 'down')
             else:
@@ -4946,6 +5365,7 @@ class MainApp(App):
 
             if self.k6.state == 'down':
                 plot.legend_plot()
+            self.attach_memory(plot.fig, plot, options)
 
             if self.create_cut_plot_mode.state == 'down':
                 path = self.directory_input.text.strip() + os.sep
@@ -5081,14 +5501,16 @@ class MainApp(App):
                             self.h2.state == 'down', cci_below))
                     else:
                         self.cut.correlate_b(b_sel=b_sel)
-            if self.m2.state == 'down':
-                self.cut.norm_01()
-            if self.m3.state == 'down':
-                self.cut.norm_11()
-            if self.m4.state == 'down':
-                self.cut.savgol_smooth()
-            if self.m5.state == 'down':
-                self.cut.derivative()
+            family = self.l3.text.split(',')[0].strip().lower()
+            family = family if family in MEMORY_KEYWORDS else 'slices'
+            self.memory_snapshot(self.cut, family)
+            self.join_memory(self.cut)
+            fit_options = [name for name, button in [
+                ('norm_01', self.m2), ('norm_11', self.m3),
+                ('savgol_smooth', self.m4), ('derivative', self.m5)]
+                if button.state == 'down']
+            for name in fit_options:
+                getattr(self.cut, name)()
             self.cut.make_fit(option_value(FIT_OPTIONS, self.fit_type.text))
 
             if add_map is True and cc_trigger is False:
@@ -5102,6 +5524,9 @@ class MainApp(App):
                                   fig_width=self.fig_width,
                                   fig_height=self.fig_height)
                 plot.legend_plot()
+            self.attach_memory(plot.fig, plot, fit_options,
+                               option_value(FIT_OPTIONS,
+                                            self.fit_type.text))
 
             if self.create_cut_plot_mode.state == 'down':
                 path = self.directory_input.text.strip() + os.sep

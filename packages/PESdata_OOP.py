@@ -5364,6 +5364,24 @@ class map_cut:
                 self.cuts.append(cut.values)
                 self.map_show.append(True)
 
+    def add_memory(self, coords, values, label, color):
+        if not hasattr(self, 'n_real'):
+            self.n_real = len(self.cuts)
+            self.memory_labels = []
+            self.memory_colors = []
+        coords = np.asarray(coords, dtype=float)
+        values = np.asarray(values, dtype=float)
+        target = np.asarray(self.coords, dtype=float)
+        if coords.shape == target.shape and np.allclose(coords, target):
+            line = values.copy()
+        else:
+            order = np.argsort(coords)
+            line = np.interp(target, coords[order], values[order],
+                             left=np.nan, right=np.nan)
+        self.cuts.append(line)
+        self.memory_labels.append(label)
+        self.memory_colors.append(color)
+
     def tilted_cut(self, position, delta, slope, approach='mean'):
         Map = self.Map_2D_plot.transpose('Dim_y', 'Dim_x')
         data = np.asarray(Map.values, dtype=float)
@@ -5864,11 +5882,17 @@ class map_cut:
                 reference = t_cut_plot[i]
             else:
                 dif_line = [a - b for a, b in zip(t_cut_plot[i], reference)]
+                memory = i - getattr(self, 'n_real', len(t_cut_plot))
+                if memory >= 0:
+                    name = self.memory_labels[memory].replace(' (memory)', '')
+                else:
+                    name = f'{self.var_n}$_{counter+1}$'
+                tail = ' (memory)' if memory >= 0 else ''
                 if magn > 1 or magn < 1:
                     dif_line = [a*magn for a in dif_line]
-                    dif_labels.append(f'Difference {self.var_n}$_{counter+1}$-{self.var_n}$_1$ x {magn}')
+                    dif_labels.append(f'Difference {name}-{self.var_n}$_1$ x {magn}{tail}')
                 else:
-                    dif_labels.append(f'Difference {self.var_n}$_{counter+1}$-{self.var_n}$_1$')
+                    dif_labels.append(f'Difference {name}-{self.var_n}$_1${tail}')
                 t_cut_plot_dif.append(np.array(dif_line))
             counter += 1
         self.dif_cuts = t_cut_plot_dif
@@ -5878,9 +5902,9 @@ class map_cut:
         shift = []
         for c_i, i in enumerate(self.cuts):
             dump = []
-            EDC_y_step = np.array(i) - np.min(i)
+            EDC_y_step = np.nan_to_num(np.array(i) - np.nanmin(i))
             for c_j, j in enumerate(self.cuts):
-                data_y_step = np.array(j) - np.min(j)
+                data_y_step = np.nan_to_num(np.array(j) - np.nanmin(j))
                 corr = scipy.signal.correlate(EDC_y_step, data_y_step,
                                               mode='full')
                 lags = scipy.signal.correlation_lags(EDC_y_step.shape[0],
@@ -5911,7 +5935,8 @@ class map_cut:
             t_cut_plot_wf_1 = np.delete(np.array(t_cut_plot), -1, axis=0)
             t_cut_plot_wf_2 = np.delete(np.array(t_cut_plot), 0, axis=0)
             t_cut_plot_wf_delta = t_cut_plot_wf_2 - t_cut_plot_wf_1
-            t_cut_plot_wf_delta = np.abs(np.min(t_cut_plot_wf_delta, axis=1))
+            t_cut_plot_wf_delta = np.abs(np.nanmin(t_cut_plot_wf_delta,
+                                                   axis=1))
             t_cut_plot_wf_delta = list(t_cut_plot_wf_delta)
             t_cut_plot_wf = []
             counter = 0
@@ -5971,10 +5996,10 @@ class map_cut:
             return
         cuts = []
         for i in self.cuts:
-            cut = i
-            norm = np.min(cut)
+            cut = np.asarray(i, dtype=float)
+            norm = np.nanmin(cut)
             cut = cut - norm
-            norm = np.max(cut)
+            norm = np.nanmax(cut)
             cut = cut/norm
             cuts.append(cut)
         self.cuts = cuts
@@ -5989,10 +6014,8 @@ class map_cut:
         '''
         if getattr(self, 'cor_label', None):
             return
-        pos_norm = np.max(self.cuts, axis=0)
-        pos_norm = np.max(pos_norm)
-        neg_norm = np.min(self.cuts, axis=0)
-        neg_norm = np.min(neg_norm)
+        pos_norm = np.nanmax(self.cuts)
+        neg_norm = np.nanmin(self.cuts)
         norm = [neg_norm, pos_norm]
         norm = np.max(np.abs(norm))
         cuts = []
@@ -6095,8 +6118,25 @@ class map_cut:
             self.units = y_units
             self.units_r = x_units
 
+        n_real = getattr(self, 'n_real', len(self.cuts))
+
+        palette = ['blue', 'tab:red', 'black', 'tab:orange', 'tab:green',
+                   'deeppink', 'tab:cyan', 'magenta', 'tab:purple',
+                   'tab:brown', 'tab:olive', 'navy', 'teal', 'crimson',
+                   'gray', 'darkgoldenrod']
+
+        def plot_memory(start=0):
+            for k in range(start, len(self.cuts) - n_real):
+                axs.plot(self.coords, self.cuts[n_real + k], 'o--',
+                         color=palette[(n_real + k) % len(palette)],
+                         markerfacecolor='none',
+                         label=self.memory_labels[k],
+                         markersize=config.marker_size_d,
+                         linewidth=config.line_width_d*1.6,
+                         alpha=config.line_op_d/100)
+
         if self.fit is False:
-            for i, cut in enumerate(self.cuts):
+            for i, cut in enumerate(self.cuts[:n_real]):
                 label = f'{var_n}$_{i+1}$ = {self.positions[i]} {self.units}, '
                 label = label + f'd{var_n}$_{i+1}$ = {self.deltas[i]} {self.units}'
                 slopes = getattr(self, 'slopes', [])
@@ -6108,6 +6148,7 @@ class map_cut:
                          markersize=config.marker_size_d,
                          linewidth=config.line_width_d,
                          alpha=config.line_op_d/100)
+            plot_memory()
         else:
             label = f'{var_n} = {self.positions[0]} {self.units}, '
             label = label + f'd{var_n} = {self.deltas[0]} {self.units}'
@@ -6140,6 +6181,7 @@ class map_cut:
                      label=label,
                      linewidth=config.line_width_d*4,
                      alpha=config.line_op_d/100)
+            plot_memory()
             self.fit = False
             self.tconst1 = None
             self.tconst2 = None
@@ -6229,7 +6271,7 @@ class map_cut:
         to ASCII format.
         One can find the saved result in the 'ASCII_output' folder.
         '''
-        arr = np.array(self.cuts)
+        arr = np.array(self.cuts[:getattr(self, 'n_real', len(self.cuts))])
         length = arr.shape[0]
         ts = calendar.timegm(gmtime())
         date_time = datetime.fromtimestamp(ts)
@@ -6652,6 +6694,9 @@ class slice_dragger:
         if self.legend:
             self.plot.legend_plot()
         self.cut = cut
+        after_redraw = getattr(self.plot.fig, 'after_redraw', None)
+        if after_redraw is not None:
+            after_redraw(cut)
         self.plot.fig.canvas.draw_idle()
         self.last = monotonic()
 
