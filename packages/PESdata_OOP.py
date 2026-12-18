@@ -36,6 +36,7 @@ from scipy.special import erf
 from lmfit import Model
 from pandas import read_table
 from pandas import read_parquet
+from pandas import to_numeric
 from timeit import default_timer as timer
 from re import findall
 try:
@@ -464,6 +465,31 @@ def delay_correction(config):
     if value in ('+bam', '-bam', '+lam', '-lam'):
         return (1 if value[0] == '+' else -1), value[1:]
     return 0, None
+
+
+def wide_delay_offset(config):
+    try:
+        return float(getattr(config, 'wide_delay_offset', -630.06781))
+    except (TypeError, ValueError):
+        return -630.06781
+
+
+def wide_delay(frame, column, config):
+    if column is None or \
+            str(getattr(config, 'wide_delay', 'off')).strip().lower() != 'on':
+        return None
+    values = to_numeric(frame[column], errors='coerce').astype(float)
+    if values.isna().all():
+        print(f'!!! {column} is empty - the wide delay stage is ignored !!!')
+        return None
+    if values.isna().any():
+        try:
+            values = values.reset_index(drop=True).interpolate(
+                method='nearest', limit_direction='both')
+        except Exception:
+            values = values.reset_index(drop=True)
+        values = values.ffill().bfill()
+    return values.to_numpy() - wide_delay_offset(config)
 
 
 def delay_tag(config, is_static):
@@ -2813,7 +2839,7 @@ class read_file_MM(create_batch_WESPE):
                         'x': (['x', 'dldPosX'], [{'x'}], set()),
                         'y': (['y', 'dldPosY'], [{'y'}], set()),
                         't': (['dldTime', 'dldTimeSteps', 't'], [{'t'}, {'time'}], {'delay', 'train', 'pulse'}),
-                        'delay': ([], [{'delay'}], {'bam', 'lam'}),
+                        'delay': ([], [{'delay'}], {'bam', 'lam', 'wide'}),
                         'bam': (['bam', 'bam_correction[fs]'], [{'bam'}], set())
                         }
 
@@ -2839,6 +2865,9 @@ class read_file_MM(create_batch_WESPE):
                 if matches:
                     hit = sorted(matches)[0][-1]
             cols[role] = hit
+        wide = [i for i in keys if {'delay', 'wide'} <= key_tokens[i]]
+        cols['wide'] = 'delayStageWide' if 'delayStageWide' in keys else (
+            sorted(wide, key=lambda i: len(key_tokens[i]))[0] if wide else None)
         missing = [i for i in ['train', 'pulse', 'x', 'y', 't'] if cols[i] is None]
         if missing:
             raise KeyError(f'Required column(s) not found: {missing}. Available: {keys}')
@@ -2846,7 +2875,8 @@ class read_file_MM(create_batch_WESPE):
         try:
             subset = []
             for i in ['trainId', 'pulseId', 'dldPosX', 'dldPosY', 'x', 'y',
-                      'dldTime', 'dldTimeSteps', 'delayStage', 'bam', 'lam'] + list(cols.values()):
+                      'dldTime', 'dldTimeSteps', 'delayStage', 'bam', 'lam'] + \
+                    [v for k, v in cols.items() if k != 'wide']:
                 if i in f.keys() and i not in subset:
                     subset.append(i)
             f = f.dropna(subset=subset, how='any')
@@ -2931,6 +2961,14 @@ class read_file_MM(create_batch_WESPE):
                 delay = f[cols['delay']].values
                 if 'mm' in key_tokens[cols['delay']]:
                     delay = delay*MM_TO_PS
+                wide_shift = wide_delay(f, cols['wide'], config)
+                if wide_shift is not None:
+                    delay = delay + wide_shift
+                    self.wide_delay = True
+                    print(f'***Wide delay stage ({cols["wide"]}) was added '
+                          f'({np.nanmean(wide_shift):.3f} ps average, '
+                          f'{np.nanmin(wide_shift):.3f} to '
+                          f'{np.nanmax(wide_shift):.3f} ps)***')
                 sign, kind = delay_correction(config)
                 column = None
                 if kind == 'bam':
@@ -2952,6 +2990,11 @@ class read_file_MM(create_batch_WESPE):
         self.delay_tag = delay_tag(config, self.is_static)
         if self.delay_tag.endswith('_neg'):
             self.DLD_delay = -np.asarray(self.DLD_delay)
+        if getattr(self, 'wide_delay', False):
+            negative = self.delay_tag.endswith('_neg')
+            base = self.delay_tag[:-4] if negative else self.delay_tag
+            self.delay_tag = (base + f'_wide{wide_delay_offset(config):.6f}'
+                              + ('_neg' if negative else ''))
 
         self.info = []
         self.info.append(f'File name: {self.file_full.split(os.sep)[-1]} / Electrons detected: {self.e_num}')

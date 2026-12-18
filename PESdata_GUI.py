@@ -5990,6 +5990,37 @@ class MainApp(App):
             str(getattr(config, 'delay_sign', '+')), ('+', '-'), light=True)
         self.delay_sign_value.size_hint = (0.2, 1)
 
+        wide = Label(
+                     text="Wide delay stage / offset",
+                     font_size=config.kivy_font_size_title,
+                     color=config.kivy_color_title,
+                     bold=True,
+                     font_name=config.kivy_font,
+                     size_hint=(0.5, 1),
+                     halign='center'
+                     )
+
+        self.wide_delay_value = format_spinner(
+            option_text(ON_OFF_OPTIONS, getattr(config, 'wide_delay', 'off'),
+                        'Off'),
+            tuple(ON_OFF_OPTIONS.values()), light=True)
+        self.wide_delay_value.size_hint = (0.2, 1)
+
+        self.wide_offset_value = TextInput(
+            text=str(getattr(config, 'wide_delay_offset', -630.06781)),
+            multiline=False,
+            pos_hint={"center_x": 0.5, "center_y": 0.5},
+            size_hint=(0.3, 1),
+            font_name=config.kivy_font,
+            font_size=config.kivy_font_size)
+        if hasattr(self, 'hint'):
+            self.hint.add(self.wide_delay_value,
+                          'MM: add the delayStageWide column to the delay\n'
+                          'if the run has it (runs without it are not changed)')
+            self.hint.add(self.wide_offset_value,
+                          'delayStageWide value that counts as zero (ps),\n'
+                          'delay = delay stage + (delayStageWide - offset)')
+
         line_width_d = Label(
                         text="Line width",
                         font_size=config.kivy_font_size_title,
@@ -6087,25 +6118,6 @@ class MainApp(App):
                                             font_size=config.kivy_font_size
                                             )
 
-        line_op_grid_d = Label(
-                          text="Grid line opacity",
-                          font_size=config.kivy_font_size_title,
-                          color=config.kivy_color_title,
-                          bold=True,
-                          font_name=config.kivy_font,
-                          size_hint=(0.5, 1),
-                          halign='center'
-                          )
-
-        self.line_op_grid_d_value = TextInput(text=str(config.line_op_grid_d),
-                                              multiline=False,
-                                              pos_hint={"center_x": 0.5,
-                                                        "center_y": 0.5},
-                                              size_hint=(0.5, 1),
-                                              font_name=config.kivy_font,
-                                              font_size=config.kivy_font_size
-                                              )
-
         blur = Label(
                     text="Gaussian blur",
                     font_size=config.kivy_font_size_title,
@@ -6200,24 +6212,25 @@ class MainApp(App):
         box4.add_widget(bam_cor)
         box4.add_widget(self.bam_cor_value)
         box4.add_widget(self.delay_sign_value)
+        box5.add_widget(wide)
+        box5.add_widget(self.wide_delay_value)
+        box5.add_widget(self.wide_offset_value)
 
-        box5.add_widget(slice_section)
-        box6.add_widget(line_type_d)
-        box6.add_widget(self.line_type_d_value)
-        box7.add_widget(line_width_d)
-        box7.add_widget(self.line_width_d_value)
-        box8.add_widget(marker_size_d)
-        box8.add_widget(self.marker_size_d_value)
-        box9.add_widget(line_op_d)
-        box9.add_widget(self.line_op_d_value)
+        box6.add_widget(slice_section)
+        box7.add_widget(line_type_d)
+        box7.add_widget(self.line_type_d_value)
+        box8.add_widget(line_width_d)
+        box8.add_widget(self.line_width_d_value)
+        box9.add_widget(marker_size_d)
+        box9.add_widget(self.marker_size_d_value)
+        box10.add_widget(line_op_d)
+        box10.add_widget(self.line_op_d_value)
 
-        box10.add_widget(slice_grid_section)
-        box11.add_widget(line_type_grid_d)
-        box11.add_widget(self.line_type_grid_d_value)
-        box12.add_widget(line_width_grid_d)
-        box12.add_widget(self.line_width_grid_d_value)
-        box13.add_widget(line_op_grid_d)
-        box13.add_widget(self.line_op_grid_d_value)
+        box11.add_widget(slice_grid_section)
+        box12.add_widget(line_type_grid_d)
+        box12.add_widget(self.line_type_grid_d_value)
+        box13.add_widget(line_width_grid_d)
+        box13.add_widget(self.line_width_grid_d_value)
 
         close_button = Button(
                           text="Close",
@@ -6298,7 +6311,7 @@ class MainApp(App):
                      'fig_width_value', 'font_size_axis_value',
                      'font_size_value', 'kivy_font_size_title_value',
                      'kivy_font_size_value', 'line_op_d_value',
-                     'line_op_grid_d_value', 'line_op_t0_line_value',
+                     'wide_offset_value', 'line_op_t0_line_value',
                      'line_width_d_value', 'line_width_grid_d_value',
                      'line_width_t0_line_value', 'map_scale_value',
                      'marker_size_d_value'):
@@ -6330,6 +6343,9 @@ class MainApp(App):
         self.config['BAM_cor'] = option_value(BAM_COR_OPTIONS,
                                               self.bam_cor_value.text)
         self.config['delay_sign'] = self.delay_sign_value.text
+        self.config['wide_delay'] = option_value(ON_OFF_OPTIONS,
+                                                 self.wide_delay_value.text)
+        self.config['wide_delay_offset'] = float(self.wide_offset_value.text)
         stored = read_config()
         for key in FIELD_DEFAULTS:
             if key in stored:
@@ -6339,7 +6355,6 @@ class MainApp(App):
         self.config['line_op_d'] = float(self.line_op_d_value.text)
         self.config['line_type_grid_d'] = self.line_type_grid_d_value.text
         self.config['line_width_grid_d'] = float(self.line_width_grid_d_value.text)
-        self.config['line_op_grid_d'] = float(self.line_op_grid_d_value.text)
         self.config['interpolation'] = option_value(ON_OFF_OPTIONS,
                                                     self.blur_value.text)
         self.config['line_width_t0_line'] = float(self.line_width_t0_line_value.text)
@@ -6587,12 +6602,15 @@ class MainApp(App):
         self.bam_cor_value.text = option_text(BAM_COR_OPTIONS,
                                               config.BAM_cor, 'Off')
         self.delay_sign_value.text = str(getattr(config, 'delay_sign', '+'))
+        self.wide_delay_value.text = option_text(
+            ON_OFF_OPTIONS, getattr(config, 'wide_delay', 'off'), 'Off')
+        self.wide_offset_value.text = str(getattr(config, 'wide_delay_offset',
+                                                  -630.06781))
         self.line_width_d_value.text = str(config.line_width_d)
         self.marker_size_d_value.text = str(config.marker_size_d)
         self.line_op_d_value.text = str(config.line_op_d)
         self.line_type_grid_d_value.text = str(config.line_type_grid_d)
         self.line_width_grid_d_value.text = str(config.line_width_grid_d)
-        self.line_op_grid_d_value.text = str(config.line_op_grid_d)
         self.blur_value.text = option_text(ON_OFF_OPTIONS, config.interpolation,
                                            'Off')
         self.line_width_t0_line_value.text = str(config.line_width_t0_line)
