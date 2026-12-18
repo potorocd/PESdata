@@ -6201,6 +6201,8 @@ class map_cut:
                     axs.fill_between(self.coords, cut,
                                       alpha=0.5,
                                       color=color_dict[i],
+                                      gid='memory' if i + 1 >= n_real
+                                      else None
                                     )
                 else:
                     for j in range(2):

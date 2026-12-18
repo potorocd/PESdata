@@ -3708,11 +3708,14 @@ class MainApp(App):
                            'ax': ax}
         fig.memory_drawn = self.memory_key(base.memory_signature,
                                            fig.memory_id)
+        fig.memory_hide_current = False
+
         def after_redraw(cut):
             fig.memory_info['base'] = getattr(cut, 'memory_base',
                                               fig.memory_info['base'])
             fig.memory_drawn = self.memory_key(
                 fig.memory_info['base'].memory_signature, fig.memory_id)
+            self.apply_current_visibility(fig)
 
         fig.after_redraw = after_redraw
         SLICE_MEMORY['figures'].append(fig)
@@ -3721,19 +3724,25 @@ class MainApp(App):
             try:
                 from matplotlib.backends.qt_compat import QtGui, QtWidgets
                 action = getattr(QtGui, 'QAction', None) or QtWidgets.QAction
-                keep = action('Keep', toolbar)
+                keep = action('Keep slices', toolbar)
                 memory = action('', toolbar)
                 memory.setCheckable(True)
-                listing = action('List', toolbar)
-                keep.setToolTip('Store the curves of this plot '
-                                'for this session')
-                memory.setToolTip('Add stored curves to the slice plots')
-                listing.setToolTip('Choose, rename or delete stored curves')
+                current = action('', toolbar)
+                current.setCheckable(True)
+                listing = action('Memory list', toolbar)
+                keep.setToolTip('Store the slices of this plot in the '
+                                'memory for this session')
+                memory.setToolTip('Show or hide stored slices in all '
+                                  'slice plots')
+                current.setToolTip('Show or hide the slices of this run '
+                                   'in this window')
+                listing.setToolTip('Choose, rename, delete or export '
+                                   'stored slices')
                 first = toolbar.actions()[0] if toolbar.actions() else None
                 separator = toolbar.insertSeparator(first)
-                for item in (keep, memory, listing):
+                for item in (keep, memory, current, listing):
                     toolbar.insertAction(separator, item)
-                for item in (keep, memory, listing):
+                for item in (keep, memory, current, listing):
                     toolbar.widgetForAction(item).setStyleSheet(
                         'QToolButton {font-weight: bold; padding: 2px 8px; '
                         'color: white; background: #00563f; '
@@ -3741,9 +3750,11 @@ class MainApp(App):
                         'QToolButton:checked {background: #2f9fd0}')
                 keep.triggered.connect(lambda *a: self.keep_slices(fig))
                 memory.toggled.connect(lambda on: self.set_memory(on))
+                current.toggled.connect(
+                    lambda on: self.set_current_visible(fig, on))
                 listing.triggered.connect(lambda *a: Clock.schedule_once(
                     lambda dt: self.show_memory_list()))
-                fig.memory_actions = (keep, memory, listing)
+                fig.memory_actions = (keep, memory, listing, current)
             except Exception as err:
                 print(f'Slice memory buttons are not available: {err}')
         self.update_memory_actions()
@@ -3757,11 +3768,45 @@ class MainApp(App):
             try:
                 memory = actions[1]
                 memory.blockSignals(True)
-                memory.setText(f'Memory ({count})')
+                word = 'Hide' if SLICE_MEMORY['enabled'] else 'Show'
+                memory.setText(f'{word} memory ({count})')
                 memory.setChecked(SLICE_MEMORY['enabled'])
                 memory.blockSignals(False)
-            except RuntimeError:
+                current = actions[3]
+                current.blockSignals(True)
+                hidden = getattr(fig, 'memory_hide_current', False)
+                current.setText('Show current slices' if hidden
+                                else 'Hide current slices')
+                current.setChecked(hidden)
+                current.blockSignals(False)
+            except (RuntimeError, IndexError):
                 pass
+
+    def set_current_visible(self, fig, hidden):
+        fig.memory_hide_current = bool(hidden)
+        self.apply_current_visibility(fig)
+        self.update_memory_actions()
+        fig.canvas.draw_idle()
+
+    def apply_current_visibility(self, fig):
+        info = getattr(fig, 'memory_info', None)
+        if info is None:
+            return
+        ax = info['ax']
+        hidden = getattr(fig, 'memory_hide_current', False)
+        for item in list(ax.lines) + list(ax.collections):
+            if '(memory)' not in str(item.get_label()) and \
+                    item.get_gid() != 'memory':
+                item.set_visible(not hidden)
+        if ax.get_legend() is not None:
+            handles = [i for i in list(ax.lines) + list(ax.collections)
+                       if i.get_visible() and
+                       not str(i.get_label()).startswith('_')]
+            if handles:
+                ax.legend(handles=handles, loc='best',
+                          fontsize=config.font_size - 2, markerscale=2)
+            else:
+                ax.get_legend().remove()
 
     def keep_slices(self, fig):
         info = getattr(fig, 'memory_info', None)
@@ -3830,6 +3875,7 @@ class MainApp(App):
             if info['legend']:
                 info['plot'].legend_plot()
             self.memory_legend(ax, cut, info['legend'])
+            self.apply_current_visibility(fig)
             fig.canvas.draw_idle()
         except Exception as err:
             print(f'Unable to redraw the slice memory: {err}')
