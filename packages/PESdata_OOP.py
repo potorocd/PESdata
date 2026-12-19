@@ -1645,13 +1645,31 @@ class create_batch_WESPE:
 
             if self.Map_2D_plot.attrs['y_alt'] is True and self.Map_2D_plot.attrs['y_units'] == 'ps':
                 position = 0
+                delays = np.asarray(self.Map_2D_plot.coords['Dim_y'].values,
+                                    dtype=float)
+                limits = axs.get_ylim()
                 if self.varied_y_step is True:
-                    coord = self.Map_2D_plot.coords['Dim_y']
-                    position = delay_indices(coord, position).mean()
-                axs.axhline(y=position, color=config.color_t0_line,
-                            linewidth=config.line_width_t0_line,
-                            alpha=config.line_op_t0_line/100,
-                            linestyle=config.line_type_t0_line)
+                    inside = (np.isfinite(delays).any() and
+                              np.nanmin(delays) <= 0 <= np.nanmax(delays))
+                else:
+                    inside = min(limits) <= 0 <= max(limits)
+                if inside:
+                    if self.varied_y_step is True:
+                        coord = self.Map_2D_plot.coords['Dim_y']
+                        position = delay_indices(coord, position).mean()
+                    axs.axhline(y=position, color=config.color_t0_line,
+                                linewidth=config.line_width_t0_line,
+                                alpha=config.line_op_t0_line/100,
+                                linestyle=config.line_type_t0_line)
+                    axs.set_ylim(limits)
+                else:
+                    finite = delays[np.isfinite(delays)]
+                    if finite.size > 0:
+                        span = f' ({finite.min():g} to {finite.max():g} ps)'
+                    else:
+                        span = ''
+                    print(f'!!! Time zero is outside the delay range{span} - '
+                          f'the T0 line is not drawn. Check the T0 value !!!')
 
             # y axis
             if self.varied_y_step is True:
@@ -4575,9 +4593,9 @@ class read_file_CasaXPS(create_batch_WESPE):
 
         y_parameter_list = []
         for i in file_bin:
-            y_parameter = findall("-?\d+\.\d+", i.scan_name)
+            y_parameter = findall(r"-?\d+\.\d+", i.scan_name)
             if len(y_parameter) == 0:
-                y_parameter = findall("-?\d+", i.scan_name)
+                y_parameter = findall(r"-?\d+", i.scan_name)
             y_parameter = [float(i) for i in y_parameter]
             y_parameter_list.append(y_parameter)
 
@@ -6496,6 +6514,7 @@ class plot_files:
             self.span_artists = []
         for i in self.fig.axes:
             if i.yaxis.get_label()._text.split(' ')[0] != 'Intensity':
+                xlim, ylim = i.get_xlim(), i.get_ylim()
                 for counter, position in enumerate(cut_obj.positions):
                     slopes = getattr(cut_obj, 'slopes', [])
                     if (cut_obj.map_show[counter] and counter < len(slopes)
@@ -6532,6 +6551,8 @@ class plot_files:
                                     i.axhline(y=j, color=color_dict[counter],
                                               linewidth=2, zorder=10,
                                               alpha=0.4, linestyle='--'))
+                i.set_xlim(xlim)
+                i.set_ylim(ylim)
 
     def tilted_span(self, ax, cut_obj, counter):
         xlim, ylim = ax.get_xlim(), ax.get_ylim()
