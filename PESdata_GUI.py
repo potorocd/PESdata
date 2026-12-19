@@ -917,6 +917,99 @@ TOGGLE_NAMES = ('DLD_toggle', 'd2', 'd4', 'd5', 'f2', 'f5', 'map_mode',
                 'h2', 'h3', 'h4', 'h5', 'i2', 'i5', 'j2', 'j3', 'j4',
                 'create_plot_mode', 'k2', 'k3', 'k4', 'k5', 'k6', 'k7',
                 'm2', 'm3', 'm4', 'm5', 'create_cut_plot_mode')
+PRESET_FILE = os.path.join('packages', 'presets.json')
+PRESET_FIELDS = ('d3', 'e3', 'e6', 'e9', 'f3', 'f6', 'hist_mode', 'i3',
+                 'i6', 'l3', 'l6', 'h6')
+PRESET_SPINNERS = ('save_map_format', 'fit_type')
+PRESET_LABELS = ('e2', 'e5', 'e8')
+PRESET_MANAGE = 'Manage…'
+PRESET_NONE = 'Presets'
+
+
+def read_presets():
+    try:
+        with open(PRESET_FILE, 'r') as json_file:
+            store = json.load(json_file)
+    except (OSError, ValueError):
+        store = {}
+    if not isinstance(store, dict):
+        store = {}
+    for key in ('modules', 'active'):
+        if not isinstance(store.get(key), dict):
+            store[key] = {}
+    return store
+
+
+def write_presets(store):
+    with open(PRESET_FILE, 'w') as json_file:
+        json.dump(store, json_file, indent=1)
+
+
+def preset_names(store, module):
+    return sorted(store['modules'].get(module, {}), key=str.lower)
+
+
+def preset_summary(data, module):
+    T = data.get('toggles', {})
+    F = data.get('fields', {})
+    L = data.get('labels', {})
+    S = data.get('spinners', {})
+
+    def on(name):
+        return 'ON' if T.get(name) == 'down' else 'OFF'
+
+    def energy(a, b):
+        return 'Binding energy' if T.get(b) == 'down' else 'Kinetic energy'
+
+    def mode(name):
+        return L.get(name, '').replace('Mode: ', '')
+
+    L = dict(L)
+    for name in PRESET_LABELS:
+        L[name] = L.get(name, '').replace(' step', '')
+
+    hist = f"T0 {on('d2')} {F.get('d3', '')} ps · {energy('d4', 'd5')}"
+    if module == 'WESPE':
+        hist += f" · {L.get('DLD_toggle', '')}"
+    binning = (f"{L.get('e2', '')} {F.get('e3', '')} · "
+               f"{L.get('e5', '')} {F.get('e6', '')}")
+    if module == 'MM':
+        binning += (f" · {L.get('e8', '')} {F.get('e9', '')} · "
+                    f"dims {F.get('hist_mode', '')}")
+    prefix = '<' if T.get('h2') == 'down' else '>'
+    flags = [text for name, text in (('k3', 'Difference'),
+                                     ('k4', 'Waterfall'), ('k7', 'Align'),
+                                     ('m2', 'Norm [0,1]'),
+                                     ('m3', 'Norm [-1,1]'),
+                                     ('m4', 'Smooth'), ('m5', 'd/dx'),
+                                     ('k5', 'Add map'), ('k6', 'Legend'))
+             if T.get(name) == 'down']
+    slices = f"{L.get('k2', '')} · {F.get('l3', '')} / {F.get('l6', '')}"
+    if flags:
+        slices += ' · ' + ', '.join(flags)
+    modes = (f"Map {mode('create_plot_mode')} {S.get('save_map_format', '')}"
+             f" · Slices {mode('create_cut_plot_mode')}"
+             f" · Fit {S.get('fit_type', '')}")
+    if module in ('WESPE', 'ALS'):
+        modes = mode('map_mode') + ' · ' + modes
+    rows = [('Histogram', hist), ('Binning', binning),
+            ('Filtering', f"{L.get('f2', '')} {F.get('f3', '')} · "
+                          f"{L.get('f5', '')} {F.get('f6', '')}"),
+            ('Plot', f"T0 {on('h2')} · Diff {on('h3')} {prefix} "
+                     f"{F.get('h6', '')} ps · {energy('h4', 'h5')}"),
+            ('ROI', f"{L.get('i2', '')} {F.get('i3', '')} · "
+                    f"{L.get('i5', '')} {F.get('i6', '')}"),
+            ('Normalizing', f"{L.get('j2', '')} · {L.get('j3', '')} · "
+                            f"{L.get('j4', '')}"),
+            ('Slices', slices), ('Modes', modes)]
+    calib = data.get('calibration')
+    if module == 'MM' and isinstance(calib, dict):
+        rows.append(('Calibration',
+                     f"{calib.get('active', '')} · Apply "
+                     f"{'ON' if calib.get('enabled') else 'OFF'}"))
+    return rows
+
+
 DIF_DEFAULTS = {('ALS', True): '-300', ('ALS', False): '4000'}
 STEP_KEYS = {'ALS': ('dld_bins', 'bunch_selection'),
              'MM': ('dim_x_step', 'dim_y_step')}
@@ -1387,6 +1480,9 @@ class MainApp(App):
         self.upload_runs.bind(on_press=self.callback_1_0)
         self.upload_runs.bind(on_release=self.callback_1)
         self.box3.add_widget(self.upload_runs)
+        self.upload_runs.size_hint = (0.67, 1)
+        self.build_preset_spinner()
+        self.box3.add_widget(self.preset_spinner)
 
         settings_popup = Button(text='App settings',
                                 bold=True,
@@ -2346,6 +2442,7 @@ class MainApp(App):
         self.add_hints()
         self.add_checks()
         self.remember_toggles()
+        self.refresh_presets()
         Clock.schedule_once(self.check_for_update, 3)
         self.action_buttons = [self.upload_runs, settings_popup,
                                self.create_map, self.create_plot,
@@ -2614,6 +2711,11 @@ class MainApp(App):
                      'right-drag to tilt it',
             self.l6: 'Slice widths separated by commas\n'
                      'One value applies to all slices'}
+        hints[self.preset_spinner] = ('Presets: all main-window fields and '
+                                      'switches\n(except folder and run '
+                                      'numbers) for this module.\n'
+                                      'Choose one to load it, Manage… to '
+                                      'save, rename or delete')
         for widget, text in hints.items():
             self.hint.add(widget, text)
 
@@ -2636,7 +2738,11 @@ class MainApp(App):
             field.bind(text=partial(self.store_field, key))
 
     def remember_toggles(self):
-        stored = read_config().get('toggles', {})
+        self.apply_toggle_states(read_config().get('toggles', {}))
+        for name in TOGGLE_NAMES:
+            getattr(self, name).bind(state=partial(self.store_toggle, name))
+
+    def apply_toggle_states(self, stored):
         for name in TOGGLE_NAMES:
             state = stored.get(name)
             if state in ('down', 'normal'):
@@ -2655,8 +2761,361 @@ class MainApp(App):
                          self.create_plot_mode_callback):
             callback(None)
         self.sync_toggles()
-        for name in TOGGLE_NAMES:
-            getattr(self, name).bind(state=partial(self.store_toggle, name))
+
+    def build_preset_spinner(self):
+        spinner = format_spinner(PRESET_NONE, [PRESET_MANAGE])
+        spinner.size_hint = (0.13, 1)
+        spinner.bold = False
+        spinner.font_size = config.kivy_font_size
+        spinner.shorten = True
+        spinner.shorten_from = 'right'
+        spinner.halign = 'center'
+        self.preset_quiet = False
+
+        def option(**kwargs):
+            widget = SpinnerOption(font_name=config.kivy_font,
+                                   font_size=config.kivy_font_size,
+                                   color=config.kivy_color_white,
+                                   background_color=config.kivy_color_button,
+                                   shorten=True, shorten_from='right',
+                                   halign='center', **kwargs)
+            widget.bind(size=lambda w, v: setattr(w, 'text_size',
+                                                  (w.width - 16, None)))
+            if widget.text == PRESET_MANAGE:
+                widget.italic = True
+                widget.background_color = (0.45, 0.45, 0.45, 1)
+            elif widget.text == spinner.text:
+                widget.background_color = (0.2, 0.75, 1, 1)
+            return widget
+
+        def fit(*args):
+            spinner.text_size = (max(10, spinner.width - spinner.padding[0]
+                                     - spinner.padding[2]), None)
+            drop.width = spinner.width * 1.45
+
+        def align(*args):
+            if spinner.is_open:
+                Clock.schedule_once(
+                    lambda dt: setattr(drop, 'right', spinner.right), 0)
+
+        spinner.option_cls = option
+        drop = spinner._dropdown
+        drop.auto_width = False
+        spinner.bind(size=fit, padding=fit, is_open=align)
+        drop.bind(on_select=lambda w, value: self.preset_selected(spinner,
+                                                                  value))
+        self.preset_spinner = spinner
+
+    def set_preset_text(self, text):
+        self.preset_quiet = True
+        self.preset_spinner.text = text
+        self.preset_quiet = False
+
+    def refresh_presets(self):
+        module = read_config().get('file_type')
+        store = read_presets()
+        names = preset_names(store, module)
+        active = store['active'].get(module)
+        text = active if active in names else PRESET_NONE
+        self.preset_quiet = True
+        self.preset_spinner.text = text
+        self.preset_spinner.values = []
+        self.preset_spinner.values = names + [PRESET_MANAGE]
+        self.preset_quiet = False
+
+    def preset_selected(self, spinner, text):
+        if self.preset_quiet:
+            return
+        if text == PRESET_MANAGE:
+            self.show_presets()
+        elif text != PRESET_NONE:
+            self.load_preset(text)
+        Clock.schedule_once(lambda dt: self.refresh_presets(), 0)
+
+    def preset_snapshot(self):
+        module = read_config().get('file_type')
+        data = {'saved': datetime.now().strftime('%d.%m.%Y %H:%M'),
+                'fields': {n: getattr(self, n).text for n in PRESET_FIELDS},
+                'toggles': {n: getattr(self, n).state for n in TOGGLE_NAMES},
+                'labels': {n: getattr(self, n).text
+                           for n in TOGGLE_NAMES + PRESET_LABELS},
+                'spinners': {n: getattr(self, n).text
+                             for n in PRESET_SPINNERS}}
+        if module == 'MM':
+            store = read_calibrations()
+            data['calibration'] = {'active': store['active'],
+                                   'enabled': bool(store.get('enabled'))}
+        return data
+
+    def apply_preset(self, data):
+        self.apply_toggle_states(data.get('toggles', {}))
+        for name, value in data.get('spinners', {}).items():
+            widget = getattr(self, name, None)
+            if name in PRESET_SPINNERS and value in widget.values:
+                widget.text = value
+        fields = data.get('fields', {})
+        for name in PRESET_FIELDS:
+            if name in fields:
+                getattr(self, name).text = str(fields[name])
+        calib = data.get('calibration')
+        if read_config().get('file_type') == 'MM' and isinstance(calib, dict):
+            store = read_calibrations()
+            if calib.get('active') in store['calibrations']:
+                store['active'] = calib['active']
+                store['enabled'] = bool(calib.get('enabled'))
+                write_calibrations(store)
+            else:
+                print(f'!!! Energy calibration "{calib.get("active")}" of '
+                      'this preset does not exist anymore - the calibration '
+                      'was not changed !!!')
+            self.update_calib_dot()
+
+    def load_preset(self, name):
+        if self.busy:
+            self.refresh_presets()
+            print('Please wait until the current job has finished before '
+                  'loading a preset.')
+            return
+        module = read_config().get('file_type')
+        store = read_presets()
+        data = store['modules'].get(module, {}).get(name)
+        if data is None:
+            self.refresh_presets()
+            return
+        try:
+            self.apply_preset(data)
+        except Exception as err:
+            report_error(f'Preset "{name}" could not be loaded.', err)
+        store['active'][module] = name
+        write_presets(store)
+        self.refresh_presets()
+        print(f'***Preset "{name}" loaded***')
+
+    def show_presets(self):
+        module = read_config().get('file_type')
+        fs = config.kivy_font_size
+        rh = fs*1.75*font_scale()
+        font = config.kivy_font
+        grey = (0.75, 0.75, 0.75, 1)
+        store = read_presets()
+        selected = [store['active'].get(module)]
+
+        def shade(widget, rgba):
+            with widget.canvas.before:
+                Color(*rgba)
+                rect = Rectangle(pos=widget.pos, size=widget.size)
+            widget.bind(pos=lambda w, v: setattr(rect, 'pos', v),
+                        size=lambda w, v: setattr(rect, 'size', v))
+            return widget
+
+        def label(text, color=config.kivy_color_white, halign='left', **kw):
+            kw.setdefault('font_size', fs)
+            kw.setdefault('valign', 'middle')
+            kw.setdefault('shorten', True)
+            widget = Label(text=text, color=color, markup=True,
+                           font_name=font, halign=halign,
+                           shorten_from='right', **kw)
+            widget.bind(size=lambda w, v: setattr(w, 'text_size', v))
+            return widget
+
+        def button(text, callback, width=1, color=config.kivy_color_button):
+            widget = Button(text=text, bold=True, font_name=font,
+                            font_size=fs, background_color=color,
+                            size_hint_x=width)
+            widget.bind(on_release=lambda *a: callback())
+            return widget
+
+        def escape(text):
+            return (str(text).replace('&', '&amp;').replace('[', '&bl;')
+                    .replace(']', '&br;'))
+
+        def presets():
+            return store['modules'].setdefault(module, {})
+
+        root = BoxLayout(orientation='vertical', spacing=12, padding=6)
+        body = BoxLayout(spacing=16)
+        left = shade(BoxLayout(orientation='vertical', padding=8, spacing=6,
+                               size_hint_x=0.42), (0.2, 0.2, 0.2, 1))
+        left.add_widget(label(f'[b]Presets for {module}[/b]',
+                              config.kivy_color_title, size_hint_y=None,
+                              height=rh*0.9))
+        grid = GridLayout(cols=1, spacing=6, size_hint_y=None)
+        grid.bind(minimum_height=grid.setter('height'))
+        scroll = ScrollView(do_scroll_x=False)
+        scroll.add_widget(grid)
+        left.add_widget(scroll)
+        right = shade(BoxLayout(orientation='vertical', padding=8, spacing=4,
+                                size_hint_x=0.58), (0.2, 0.2, 0.2, 1))
+        body.add_widget(left)
+        body.add_widget(right)
+        root.add_widget(body)
+        status = label('', grey, size_hint_y=None, height=rh*0.7,
+                       font_size=fs*0.85)
+        root.add_widget(status)
+        bar = BoxLayout(size_hint_y=None, height=rh, spacing=8)
+        name_field = TextInput(text=selected[0] or '', multiline=False,
+                               font_name=font, font_size=fs,
+                               size_hint_x=0.3, write_tab=False)
+        bar.add_widget(name_field)
+        bottom = BoxLayout(size_hint_y=None, height=rh*1.1, spacing=8)
+        popup = Popup(title='Presets', content=root, size_hint=(0.75, 0.7),
+                      title_font=font, title_size=config.kivy_font_size_title)
+
+        def say(text, color=grey):
+            status.color = color
+            status.text = text
+
+        def show(name):
+            right.clear_widgets()
+            data = presets().get(name)
+            if data is None:
+                right.add_widget(label(
+                    'No preset selected.\nType a name and press '
+                    '"Save as new" to store the current main window.',
+                    grey, valign='top', shorten=False))
+                return
+            right.add_widget(label(
+                f'[b]{escape(name)}[/b]   [color=bbbbbb]saved '
+                f'{data.get("saved", "")}[/color]', config.kivy_color_title,
+                size_hint_y=None, height=rh*0.9))
+            for key, value in preset_summary(data, module):
+                row = BoxLayout(size_hint_y=None, height=rh*0.82)
+                row.add_widget(label(key, grey, size_hint_x=0.28))
+                row.add_widget(label(escape(value), size_hint_x=0.72))
+                right.add_widget(row)
+            right.add_widget(Widget())
+
+        def select(name):
+            selected[0] = name
+            name_field.text = name or ''
+            for row in grid.children:
+                if hasattr(row, 'preset'):
+                    row.state = 'down' if row.preset == name else 'normal'
+            show(name)
+
+        def rebuild(name=None):
+            grid.clear_widgets()
+            names = preset_names(store, module)
+            if name not in names:
+                name = names[0] if names else None
+            for n in names:
+                row = ToggleButton(state='normal', size_hint_y=None,
+                                   height=rh, font_name=font, font_size=fs)
+                row.preset = n
+                inner = BoxLayout(padding=(12, 0))
+                inner.add_widget(label(escape(n), size_hint_x=0.62))
+                inner.add_widget(label(presets()[n].get('saved', '')[:10],
+                                       grey, 'right', size_hint_x=0.38,
+                                       font_size=fs*0.8))
+                row.add_widget(inner)
+                row.bind(pos=lambda w, v, i=inner: setattr(i, 'pos', v),
+                         size=lambda w, v, i=inner: setattr(i, 'size', v))
+                row.bind(on_release=lambda w: select(w.preset))
+                grid.add_widget(row)
+            if not names:
+                grid.add_widget(label('No presets yet', grey,
+                                      size_hint_y=None, height=rh))
+            select(name)
+
+        def save():
+            write_presets(store)
+            self.refresh_presets()
+
+        def valid(name):
+            if not name or name in (PRESET_MANAGE, PRESET_NONE):
+                say('Please type a name for the preset.', (1, 0.65, 0.25, 1))
+                return False
+            if name in presets():
+                say(f'"{name}" already exists. Use Update to overwrite it.',
+                    (1, 0.65, 0.25, 1))
+                return False
+            return True
+
+        def save_new():
+            name = name_field.text.strip()
+            if not valid(name):
+                return
+            presets()[name] = self.preset_snapshot()
+            store['active'][module] = name
+            save()
+            rebuild(name)
+            say(f'Saved "{name}".')
+
+        def update():
+            name = selected[0]
+            if name is None:
+                say('Select a preset to update.', (1, 0.65, 0.25, 1))
+                return
+            presets()[name] = self.preset_snapshot()
+            store['active'][module] = name
+            save()
+            rebuild(name)
+            say(f'Updated "{name}" with the current main window.')
+
+        def rename():
+            old, name = selected[0], name_field.text.strip()
+            if old is None:
+                say('Select a preset to rename.', (1, 0.65, 0.25, 1))
+                return
+            if name == old or not valid(name):
+                return
+            presets()[name] = presets().pop(old)
+            if store['active'].get(module) == old:
+                store['active'][module] = name
+            save()
+            rebuild(name)
+            say(f'Renamed "{old}" to "{name}".')
+
+        def delete():
+            name = selected[0]
+            if name is None:
+                return
+            presets().pop(name, None)
+            if store['active'].get(module) == name:
+                store['active'].pop(module, None)
+            save()
+            rebuild()
+            say(f'Deleted "{name}".')
+
+        def confirm_delete():
+            if selected[0] is None:
+                say('Select a preset to delete.', (1, 0.65, 0.25, 1))
+                return
+            box = BoxLayout(orientation='vertical', spacing=10, padding=8)
+            ask = Popup(title='Delete preset', content=box,
+                        size_hint=(0.45, 0.3), title_font=font,
+                        title_size=config.kivy_font_size_title)
+            box.add_widget(label(f'Delete "{escape(selected[0])}"?\n'
+                                 '[color=999999]This cannot be undone.'
+                                 '[/color]', halign='center', shorten=False))
+            row = BoxLayout(size_hint_y=None, height=rh*1.25, spacing=10)
+            row.add_widget(button('Cancel', ask.dismiss))
+
+            def yes():
+                ask.dismiss()
+                delete()
+
+            row.add_widget(button('Delete', yes, color=(0.75, 0.25, 0.25, 1)))
+            box.add_widget(row)
+            ask.open()
+
+        def load():
+            if selected[0] is None:
+                say('Select a preset to load.', (1, 0.65, 0.25, 1))
+                return
+            popup.dismiss()
+            self.load_preset(selected[0])
+
+        for text, callback in [('Save as new', save_new), ('Update', update),
+                               ('Rename', rename),
+                               ('Delete', confirm_delete)]:
+            bar.add_widget(button(text, callback, 0.175))
+        root.add_widget(bar)
+        bottom.add_widget(button('Load', load, 0.5))
+        bottom.add_widget(button('Close', popup.dismiss, 0.5))
+        root.add_widget(bottom)
+        rebuild(selected[0])
+        popup.open()
 
     def store_toggle(self, name, toggle, state):
         stored = read_config()
@@ -4623,6 +5082,7 @@ class MainApp(App):
                             self.window.add_widget(i)
                     global create_batch
                     self.sync_toggles()
+                    self.refresh_presets()
             self.update_calib_button(self.config.get('file_type'))
 
             run_numbers = self.run_numbers_input.text.split(',')
