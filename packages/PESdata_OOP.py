@@ -2798,6 +2798,8 @@ class read_file_MM(create_batch_WESPE):
                                 'ps', 'DLD_delay'],
                           'b': ['MicroBunch ID', 'Alt MicroBunch ID',
                                 'units', 'MB_ID'],
+                          'm': ['MacroBunch ID', 'Alt MacroBunch ID',
+                                'units', 'B_ID_rel'],
                           'bam': ['BAM', 'Alt BAM',
                                   'arb. units', 'MB_ID'],
                           'mono': ['Mono', 'Alt Mono',
@@ -3114,8 +3116,10 @@ class read_file_MM(create_batch_WESPE):
             delay_step = 0.001
 
         if ordinate[0] in ['b'] and energy_step < 1:
+        if ordinate[0] in ['b', 'm'] and energy_step < 1:
             energy_step = 1
         if ordinate[1] in ['b'] and delay_step < 1:
+        if ordinate[1] in ['b', 'm'] and delay_step < 1:
             delay_step = 1
 
         self.energy_step = energy_step
@@ -3136,6 +3140,8 @@ class read_file_MM(create_batch_WESPE):
             save_path = save_path + f"_{z_step}ps"
         save_path = save_path + f"_{self.Macro_B_filter}"
         save_path = save_path + f"_{self.Micro_B_filter}"
+        if 'm' in ordinate:
+            save_path = save_path + f"_m{getattr(self, 'm_start', 0)}"
         save_path = save_path + f"{getattr(self, 'delay_tag', '')}.nc"
         try:
             if save != 'on':
@@ -3323,6 +3329,8 @@ class read_file_MM(create_batch_WESPE):
             Picking Delay or MB_ID as the ordinate axis.
             '''
 
+            self.B_ID_rel = (np.asarray(self.B_ID, dtype=float)
+                             - getattr(self, 'm_start', 0))
             DLD_energy = getattr(self, self.unit_dict[ordinate[0]][3])
             parameter = getattr(self, self.unit_dict[ordinate[1]][3])
             if self.switch_3D is True:
@@ -3343,6 +3351,8 @@ class read_file_MM(create_batch_WESPE):
                 if z_step >= 100 and z_absolute is False:
                     z_step = (z_parameter.max()-z_parameter.min())/z_step
                     z_step = np.around(z_step, 3)
+                if ordinate[2] in ['b', 'm']:
+                    z_step = max(1, int(round(z_step)))
                 image_data_z = np.arange(
                     self.rounding(z_parameter.min(), z_step),
                     self.rounding(z_parameter.max(), z_step) + z_step,

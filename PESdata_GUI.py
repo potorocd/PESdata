@@ -741,8 +741,8 @@ def check_custom_filter(text):
 def check_dims(text):
     letters = text.strip().lower()
     if len(letters) not in (2, 3) or len(set(letters)) != len(letters) \
-            or any(letter not in 'xytdb' for letter in letters):
-        return 'Expected 2 or 3 different letters from x, y, t, d, b'
+            or any(letter not in 'xytdbm' for letter in letters):
+        return 'Expected 2 or 3 different letters from x, y, t, d, b, m'
     return None
 
 
@@ -2588,7 +2588,8 @@ class MainApp(App):
                      'Keys: x, y, t, d, b, mono, bam\n'
                      'Used when Custom is ON',
             self.hist_mode: 'Letters for X, Y (and Z for 3D), e.g. td or xyt\n'
-                            'x, y: pixels, t: TOF, d: delay, b: bunch ID',
+                            'x, y: pixels, t: TOF, d: delay, b: bunch ID,\n'
+                            'm: macrobunch (train) ID from the first train',
             self.i3: lambda: f'{self.i2.text.split(":")[0]} range: min,max, '
                              'e.g. 200,206\nUsed when the switch is ON',
             self.i6: lambda: f'{self.i5.text.split(":")[0]} range: min,max, '
@@ -5013,6 +5014,17 @@ class MainApp(App):
                     for B_range, B_type in filters:
                         i.Bunch_filter(B_range, B_type=B_type)
                 step_z = z_step if config.file_type == 'MM' else None
+                if config.file_type == 'MM' and 'm' in ordinate:
+                    start = int(min(np.nanmin(i.B_ID)
+                                    for i in batch.batch_list))
+                    print(f'***MacroBunch ID axis starts at train {start}***')
+                    for i in batch.batch_list:
+                        i.m_start = start
+                        i.B_ID_rel = (np.asarray(i.B_ID, dtype=float)
+                                      - start)
+                        i.unit_dict['m'] = [f'MacroBunch ID - {start}',
+                                            f'Alt MacroBunch ID - {start}',
+                                            'units', 'B_ID_rel']
                 z_absolute = False
                 if (config.file_type == 'MM' and len(ordinate) > 2
                         and z_step >= 100):
