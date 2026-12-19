@@ -3115,10 +3115,8 @@ class read_file_MM(create_batch_WESPE):
         if ordinate[1] in ['x', 'y', 't'] and delay_step < 0.001:
             delay_step = 0.001
 
-        if ordinate[0] in ['b'] and energy_step < 1:
         if ordinate[0] in ['b', 'm'] and energy_step < 1:
             energy_step = 1
-        if ordinate[1] in ['b'] and delay_step < 1:
         if ordinate[1] in ['b', 'm'] and delay_step < 1:
             delay_step = 1
 
