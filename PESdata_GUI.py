@@ -1079,7 +1079,10 @@ def add_field_prefix(field, text):
         if field.padding[0] != rect.size[0] + 18:
             field.padding = [rect.size[0] + 18] + list(field.padding[1:])
 
+    current = [text]
+
     def set_text(text):
+        current[0] = text
         label = CoreLabel(text=text, font_name=config.kivy_font,
                           font_size=field.font_size*1.15, bold=True)
         label.refresh()
@@ -1087,7 +1090,8 @@ def add_field_prefix(field, text):
         rect.size = label.texture.size
         place()
 
-    field.bind(pos=place, size=place, padding=place)
+    field.bind(pos=place, size=place, padding=place,
+               font_size=lambda *args: set_text(current[0]))
     set_text(text)
     return set_text
 
@@ -2308,6 +2312,7 @@ class MainApp(App):
             self.i2.bind(on_press=self.callback_i2_a)
             self.i5.bind(on_press=self.callback_i5_a)
             self.k2.bind(on_press=self.callback_k2_a)
+        self.sync_toggles()
 
         self.window.add_widget(self.top)
         self.window.add_widget(self.box1)
@@ -4578,6 +4583,7 @@ class MainApp(App):
                                   self.box14, self.box15, self.box16]:
                             self.window.add_widget(i)
                     global create_batch
+                    self.sync_toggles()
             self.update_calib_button(self.config.get('file_type'))
 
             run_numbers = self.run_numbers_input.text.split(',')
@@ -6251,18 +6257,7 @@ class MainApp(App):
                           font_name=config.kivy_font,
                           font_size=config.kivy_font_size_title,
                           color=config.kivy_color_white,
-                          size_hint=(0.35, 1),
-                          pos_hint={"center_x": 0.5, "center_y": 0.5}
-                          )
-
-        save_settings = Button(
-                          text="Save settings",
-                          bold=True,
-                          background_color=config.kivy_color_button,
-                          font_name=config.kivy_font,
-                          font_size=config.kivy_font_size_title,
-                          color=config.kivy_color_white,
-                          size_hint=(0.3, 1),
+                          size_hint=(0.5, 1),
                           pos_hint={"center_x": 0.5, "center_y": 0.5}
                           )
 
@@ -6273,7 +6268,7 @@ class MainApp(App):
                               font_name=config.kivy_font,
                               font_size=config.kivy_font_size_title,
                               color=config.kivy_color_white,
-                              size_hint=(0.2, 1),
+                              size_hint=(0.3, 1),
                               pos_hint={"center_x": 0.5, "center_y": 0.5}
                               )
 
@@ -6284,16 +6279,14 @@ class MainApp(App):
                             font_name=config.kivy_font,
                             font_size=config.kivy_font_size_title,
                             color=config.kivy_color_white,
-                            size_hint=(0.15, 1),
+                            size_hint=(0.2, 1),
                             pos_hint={"center_x": 0.5, "center_y": 0.5}
                             )
 
         update_app.bind(on_press=self.callback_update_app)
         load_settings.bind(on_press=self.callback_load_settings)
-        save_settings.bind(on_press=self.callback_save_settings)
 
         bottom.add_widget(close_button)
-        bottom.add_widget(save_settings)
         bottom.add_widget(load_settings)
         bottom.add_widget(update_app)
 
@@ -6319,6 +6312,7 @@ class MainApp(App):
         popupWindow = Popup(title="Settings",
                             content=Settings_window)
         close_button.bind(on_press=lambda x: popupWindow.dismiss())
+        popupWindow.bind(on_dismiss=self.callback_save_settings)
         for name in ('axes_linewidth_value', 'dpi_value', 'fig_height_value',
                      'fig_width_value', 'font_size_axis_value',
                      'font_size_value', 'kivy_font_size_title_value',
@@ -6334,46 +6328,101 @@ class MainApp(App):
         try:
             self.save_settings(instance)
         except ValueError as err:
-            report_error('Settings were not saved. Please check the numbers '
+            report_error('Settings were not saved. Please fix the red fields '
                          '(use a dot as decimal separator, e.g. 20.5).', err)
+            return True
+
+    def apply_app_fonts(self, old, new):
+        if old == new or min(old) <= 0 or min(new) <= 0:
+            return
+        normal, title = new[0] / old[0], new[1] / old[1]
+        scale = font_scale()
+        roots = [self.window] + [w for w in vars(self).values()
+                                 if isinstance(w, Widget)
+                                 and not isinstance(w, Popup)]
+        seen = set()
+        for root in roots:
+            for widget in root.walk(restrict=True):
+                drop = getattr(widget, '_dropdown', None)
+                widgets = [widget]
+                if isinstance(drop, Widget):
+                    widgets += list(drop.walk(restrict=True))
+                for w in widgets:
+                    if id(w) in seen or not hasattr(w, 'font_size'):
+                        continue
+                    seen.add(id(w))
+                    base, applied = _font_sizes.get(w, (None, None))
+                    tracked = base is not None and w.font_size == applied
+                    if not tracked:
+                        base = w.font_size
+                    ratio = normal
+                    for k in (2, 1):
+                        if abs(base - k * old[1]) < 1e-6 and \
+                                (old[0] != old[1] or k == 2):
+                            ratio = title
+                            break
+                    base = base * ratio
+                    if tracked:
+                        w.font_size = base * scale
+                        _font_sizes[w] = (base, w.font_size)
+                    else:
+                        w.font_size = base
+
+    def settings_values(self):
+        values = {}
+        values['kivy_font_size'] = float(self.kivy_font_size_value.text)
+        values['kivy_font_size_title'] = float(self.kivy_font_size_title_value.text)
+        values['font_family'] = self.font_family_value.text
+        values['font_size'] = float(self.font_size_value.text)
+        values['font_size_axis'] = float(self.font_size_axis_value.text)
+        values['dpi'] = float(self.dpi_value.text)
+        values['fig_width'] = float(self.fig_width_value.text)
+        values['fig_height'] = float(self.fig_height_value.text)
+        values['axes_linewidth'] = float(self.axes_linewidth_value.text)
+        values['cmap'] = self.cmap_value.text
+        values['TwoSlopeNorm'] = float(self.map_scale_value.text)
+        values['line_type_d'] = self.line_type_d_value.text
+        values['save_nc'] = option_value(SAVE_NC_OPTIONS,
+                                         self.save_nc_value.text)
+        values['BAM_cor'] = option_value(BAM_COR_OPTIONS,
+                                         self.bam_cor_value.text)
+        values['delay_sign'] = self.delay_sign_value.text
+        values['wide_delay'] = option_value(ON_OFF_OPTIONS,
+                                            self.wide_delay_value.text)
+        values['wide_delay_offset'] = float(self.wide_offset_value.text)
+        values['line_width_d'] = float(self.line_width_d_value.text)
+        values['marker_size_d'] = float(self.marker_size_d_value.text)
+        values['line_op_d'] = float(self.line_op_d_value.text)
+        values['line_type_grid_d'] = self.line_type_grid_d_value.text
+        values['line_width_grid_d'] = float(self.line_width_grid_d_value.text)
+        values['interpolation'] = option_value(ON_OFF_OPTIONS,
+                                               self.blur_value.text)
+        values['line_width_t0_line'] = float(self.line_width_t0_line_value.text)
+        values['line_op_t0_line'] = float(self.line_op_t0_line_value.text)
+
+        return values
 
     def save_settings(self, instance):
-        self.config['kivy_font_size'] = float(self.kivy_font_size_value.text)
-        self.config['kivy_font_size_title'] = float(self.kivy_font_size_title_value.text)
-        self.config['font_family'] = self.font_family_value.text
-        self.config['font_size'] = float(self.font_size_value.text)
-        self.config['font_size_axis'] = float(self.font_size_axis_value.text)
-        self.config['dpi'] = float(self.dpi_value.text)
-        self.config['fig_width'] = float(self.fig_width_value.text)
-        self.config['fig_height'] = float(self.fig_height_value.text)
-        self.config['axes_linewidth'] = float(self.axes_linewidth_value.text)
-        self.config['cmap'] = self.cmap_value.text
-        self.config['TwoSlopeNorm'] = float(self.map_scale_value.text)
-        self.config['line_type_d'] = self.line_type_d_value.text
-        self.config['save_nc'] = option_value(SAVE_NC_OPTIONS,
-                                              self.save_nc_value.text)
-        self.config['BAM_cor'] = option_value(BAM_COR_OPTIONS,
-                                              self.bam_cor_value.text)
-        self.config['delay_sign'] = self.delay_sign_value.text
-        self.config['wide_delay'] = option_value(ON_OFF_OPTIONS,
-                                                 self.wide_delay_value.text)
-        self.config['wide_delay_offset'] = float(self.wide_offset_value.text)
+        values = self.settings_values()
         stored = read_config()
-        for key in FIELD_DEFAULTS:
-            if key in stored:
-                self.config[key] = stored[key]
-        self.config['line_width_d'] = float(self.line_width_d_value.text)
-        self.config['marker_size_d'] = float(self.marker_size_d_value.text)
-        self.config['line_op_d'] = float(self.line_op_d_value.text)
-        self.config['line_type_grid_d'] = self.line_type_grid_d_value.text
-        self.config['line_width_grid_d'] = float(self.line_width_grid_d_value.text)
-        self.config['interpolation'] = option_value(ON_OFF_OPTIONS,
-                                                    self.blur_value.text)
-        self.config['line_width_t0_line'] = float(self.line_width_t0_line_value.text)
-        self.config['line_op_t0_line'] = float(self.line_op_t0_line_value.text)
+        defaults = {'delay_sign': '+', 'wide_delay': 'off',
+                    'wide_delay_offset': -630.06781}
+        if all(stored.get(k, defaults.get(k)) == v
+               for k, v in values.items()):
+            self.config = stored
+            return
+        old_sizes = (float(stored.get('kivy_font_size',
+                                      values['kivy_font_size'])),
+                     float(stored.get('kivy_font_size_title',
+                                      values['kivy_font_size_title'])))
+        stored.update(values)
+        self.config = stored
 
         with open('packages/config.json', 'w') as json_file:
             json.dump(self.config, json_file)
+
+        self.apply_app_fonts(old_sizes, (values['kivy_font_size'],
+                                         values['kivy_font_size_title']))
 
         global config
         config = json.dumps(self.config)
@@ -6478,6 +6527,7 @@ class MainApp(App):
             self.i2.bind(on_press=self.callback_i2_a)
             self.i5.bind(on_press=self.callback_i5_a)
             self.k2.bind(on_press=self.callback_k2_a)
+        self.sync_toggles()
 
         self.window.clear_widgets()
         if config.file_type == 'WESPE':
@@ -6650,6 +6700,20 @@ class MainApp(App):
             self.f5.text = 'Custom: ON'
         else:
             self.f5.text = 'Custom: OFF'
+
+    def sync_toggles(self):
+        if self.i2.text.startswith('Dim X'):
+            self.callback_i2_a(None)
+        else:
+            self.callback_i2(None)
+        if self.i5.text.startswith('Dim Y'):
+            self.callback_i5_a(None)
+        else:
+            self.callback_i5(None)
+        if self.k2.text in ('Dim X', 'Dim Y'):
+            self.callback_k2_a(None)
+        else:
+            self.callback_k2(None)
 
     def callback_i2(self, instance):
         if self.i2.state == 'down':
