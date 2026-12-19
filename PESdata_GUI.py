@@ -913,6 +913,10 @@ FIELD_DEFAULTS = {'energy_step': '0.05',
                   'macrobunch_range': '0,80',
                   'custom_filter': 'b,0,400',
                   'hist_dims': 'td'}
+TOGGLE_NAMES = ('DLD_toggle', 'd2', 'd4', 'd5', 'f2', 'f5', 'map_mode',
+                'h2', 'h3', 'h4', 'h5', 'i2', 'i5', 'j2', 'j3', 'j4',
+                'create_plot_mode', 'k2', 'k3', 'k4', 'k5', 'k6', 'k7',
+                'm2', 'm3', 'm4', 'm5', 'create_cut_plot_mode')
 DIF_DEFAULTS = {('ALS', True): '-300', ('ALS', False): '4000'}
 STEP_KEYS = {'ALS': ('dld_bins', 'bunch_selection'),
              'MM': ('dim_x_step', 'dim_y_step')}
@@ -2341,6 +2345,7 @@ class MainApp(App):
         self.remember_fields()
         self.add_hints()
         self.add_checks()
+        self.remember_toggles()
         Clock.schedule_once(self.check_for_update, 3)
         self.action_buttons = [self.upload_runs, settings_popup,
                                self.create_map, self.create_plot,
@@ -2629,6 +2634,40 @@ class MainApp(App):
                   self.l6: 'cut_width'}
         for field, key in fields.items():
             field.bind(text=partial(self.store_field, key))
+
+    def remember_toggles(self):
+        stored = read_config().get('toggles', {})
+        for name in TOGGLE_NAMES:
+            state = stored.get(name)
+            if state in ('down', 'normal'):
+                toggle = getattr(self, name)
+                toggle.state = state
+                if state == 'down' and toggle.group:
+                    for other in toggle.get_widgets(toggle.group):
+                        if other is not toggle:
+                            other.state = 'normal'
+        for callback in (self.callback_DLD, self.callback_d2,
+                         self.callback_f2, self.callback_f5,
+                         self.callback_j2, self.callback_j3,
+                         self.callback_j4, self.callback_k3,
+                         self.callback_k4, self.callback_k5,
+                         self.callback_k6, self.callback_k7,
+                         self.create_plot_mode_callback):
+            callback(None)
+        self.sync_toggles()
+        for name in TOGGLE_NAMES:
+            getattr(self, name).bind(state=partial(self.store_toggle, name))
+
+    def store_toggle(self, name, toggle, state):
+        stored = read_config()
+        toggles = stored.setdefault('toggles', {})
+        if toggles.get(name) == state:
+            return
+        toggles[name] = state
+        with open('packages/config.json', 'w') as json_file:
+            json.dump(stored, json_file)
+        if isinstance(getattr(self, 'config', None), dict):
+            self.config['toggles'] = dict(toggles)
 
     def store_field(self, key, field, text):
         stored = read_config()
